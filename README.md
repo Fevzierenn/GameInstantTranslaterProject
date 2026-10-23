@@ -1,0 +1,99 @@
+# Game Translation Companion
+
+Windows-first validation of context-aware Turkish game translation using chiaki-ng as the intended PS5 Remote Play engine. The player continues using the television; translated content will eventually appear on a separate screen.
+
+Start a new engineering session with [the short handoff](docs/current-state.md).
+
+Current application: **portable core/mock plus a validated Windows capture spike**. The native source passed isolated tests and a short real chiaki-ng trial: 245 frames in 5.01 seconds, about 48.9 observed WGC FPS, with a verified 1920x1080 PNG. This was a game-menu view; captured-window FPS/dimensions are not decoded stream FPS/resolution. **M0 functional feasibility passed for the tested setup** with 30+ minutes of user-reported normal TV/controller gameplay. See [M0 evidence](docs/m0-status.md) and [M2 verification](docs/m2-verification.md). No OCR, translation or mobile application is implemented.
+
+## Build and Run
+
+Prerequisites: CMake 3.25+, Ninja and a C++20 compiler on PATH. Windows capture additionally uses a C17 compiler and WinRT/D3D/WIC headers/import libraries. The verified environment is standalone MinGW GCC 16.1.0, CMake 4.4.1 and Ninja 1.13.2; no packages are downloaded by this project. Ensure compiler runtime DLLs are on PATH. Python 3.11+ is optional for agent configuration checks; Windows PowerShell 5.1+ is optional for activity watching.
+
+```powershell
+cmake --preset debug
+cmake --build --preset debug
+ctest --preset debug
+.\build\debug\debug_cli.exe
+```
+
+The `release` preset provides the same commands. On the verified Windows capture build CTest runs 10 desktop-independent tests, including the original `core_tests` and `debug_cli_smoke`. No coverage threshold is defined. Capture defaults on for Windows and can be excluded:
+
+```powershell
+cmake -S . -B build/core-only -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCOMPANION_BUILD_WINDOWS_CAPTURE=OFF
+cmake --build build/core-only
+ctest --test-dir build/core-only --output-on-failure
+```
+
+This core/mock-only build has two CTest entries and needs no WinRT/D3D capture bridge.
+
+Expected output in a fresh CLI process:
+
+```text
+Mock session=1 sequence=2 size=2x2 stride=12 replacements=1
+Mock error: simulated disconnect
+Mock restarted session=2; stopped cleanly
+```
+
+These are mock frames, not streaming performance. Native WGC readback has separately passed the opt-in generated-window test. The project does not build chiaki-ng itself. MSVC, other operating systems and sanitizers have not been validated.
+
+## Windows Capture Spike
+
+Use only after chiaki-ng displays the intended game. From the repository root:
+
+```powershell
+Get-Process -Name chiaki | Select-Object Id, ProcessName
+.\build\debug\capture_cli.exe --pid 12345 --seconds 5 --png captures/m2-frame-01.png
+```
+
+Replace `12345` with the intended chiaki PID. Selection requires `chiaki.exe`; multiple visible windows require explicit decimal `--hwnd`. No game input or settings are changed. Duration defaults to 5 seconds, accepts positive values up to 60, and cannot hard-bound a blocking GPU/close call. PNG is optional, must be directly under local `captures/`, and never overwrites an existing file.
+
+The CLI reports bounded host-local timing aggregates and observed WGC frames; these are not decoded FPS or end-to-end latency. Window chrome/overlays remain captured. SDR is the supported experiment; no HDR tone mapping is validated.
+
+The explicit isolated UI integration test captures only its own generated color window:
+
+```powershell
+.\build\debug\synthetic_capture_test.exe --run
+```
+
+This is deliberately excluded from ordinary CTest. It passed on the interactive desktop; the Codex sandbox's `CreateForWindow` call failed with `0x80070424`. Run desktop capture from the actual user session. See [M2 results and limitations](docs/m2-verification.md).
+
+## Layout and Contracts
+
+| Path | Responsibility |
+| --- | --- |
+| `include/companion/` | Portable frame, source and region interfaces |
+| `src/core/` | Immutable image storage, latest-frame slot, normalized region configuration |
+| `src/adapters/mock/` | Deterministic manually pumped source with bounded outstanding frames |
+| `src/adapters/windows/`, `include/companion/windows/` | Private C17 WGC bridge and public Windows-only C++ facade |
+| `apps/debug_cli/` | Mock lifecycle demonstration |
+| `apps/capture_cli/` | Explicit-target Windows capture and optional local PNG experiment |
+| `tests/` | Layout, ownership, region, cancellation, error and restart tests |
+| `.codex/agents/`, `tools/` | Agent roles, validation and selected public activity logging |
+| `docs/` | Architecture, ADRs, learning notes and verification records |
+
+Source methods are **single-owner-thread only**, with pull delivery and no application-owned workers/callbacks. Windows maintains internal capture workers. Mock/native sources track at most three outstanding immutable frames each; stop/cancel preserve retained CPU storage. Native callers must keep an owner-thread WinRT apartment alive through source destruction.
+
+## Models and Live Agent Activity
+
+See [agent workflow](docs/agent-workflow.md) for exact role/model assignments, startup instructions, trust requirements and the distinction between configured and runtime-verified routing.
+
+From the repository root, watch selected public agent messages and labelled summaries:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy RemoteSigned -File .\tools\watch-agents.ps1
+```
+
+Use `-Once` for a snapshot. A script-free alternative is `Get-Content .\logs\agent-events.jsonl -Tail 40 -Wait`. The coordinator deliberately records relevant events; this is not an automatic subscription to every Codex event or internal reasoning. Logs are local and ignored by Git.
+
+## Engineering References
+
+- [Accepted architecture](docs/task-1-architecture.md) and [research evidence](docs/task-1-evidence.md)
+- [Integration decision](docs/adr/0001-windows-first-external-chiaki.md)
+- [Frame ownership and bounded delivery](docs/adr/0002-owned-frames-and-bounded-delivery.md)
+- [Ownership/backpressure learning notes](docs/learning/frame-ownership-and-backpressure.md)
+- [Task 2 verification](docs/task-2-verification.md)
+- [Windows capture decision](docs/adr/0003-windows-capture-c-abi-bridge.md), [platform-boundary learning notes](docs/learning/native-platform-boundary.md) and [third-party notices](THIRD_PARTY_NOTICES.md)
+
+Keep secrets and local Chiaki configuration outside the repository. No source from chiaki-ng is vendored; preserve upstream notices and applicable source obligations if a future fork is distributed. Local checkpoint commits were authorized after bootstrap. No push or dependency installation was performed. Private machine/game details belong in ignored `.env`; all captured media and `docs/private/` are excluded from Git. Review Markdown before staging; `.env` is private handoff data, not an application configuration loader.
+
