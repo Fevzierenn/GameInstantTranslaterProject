@@ -1,0 +1,53 @@
+# Local builds and generated tooling output
+/build/
+/out/
+/artifacts/
+/logs/
+CMakeUserPresets.json
+compile_commands.json
+__pycache__/
+*.pyc
+
+# Secrets, registration information and machine-local configuration
+.env
+.env.*
+*.local.*
+/secrets/
+/credentials/
+/captures/
+/docs/private/
+*.private.*
+# Captured media is private; use generated fixtures for public tests.
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.bmp
+*.gif
+*.tif
+*.tiff
+*.heic
+*.mp4
+*.mkv
+*.webm
+*.mov
+/config/local/
+*psn*token*
+*registration*key*
+Chiaki.conf
+chiaki.conf
+Chiaki.ini
+chiaki.ini
+chiaki-ng.ini
+chiaki-ng.conf
+*.key
+*.pem
+*.log
+*.user
+*.suo
+.vs/
+.idea/
+.vscode/
+
+# Keep project agent definitions, exclude machine-local agent settings
+.codex/*.local.toml
