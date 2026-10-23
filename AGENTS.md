@@ -4,11 +4,11 @@
 
 Start each new session with `docs/current-state.md`; open deeper references only as needed. Update that short handoff after milestones or new hardware evidence, replacing stale state instead of appending transcripts. Preserve evidence labels; never record secrets.
 
-Game Translation Companion validates a PS5-to-Turkish pipeline on Windows. M0/M1 and the scoped M2 capture spike are complete; M3 has not started. Read `docs/current-state.md` and relevant ADRs. Reuse verified research unless new evidence requires revisiting it. Core is C++20; private Windows bridge is C17. Preserve working TV/controller gameplay. New milestones and installs require authorized scope.
+Game Translation Companion validates a PS5-to-Turkish pipeline on Windows. Read `docs/current-state.md` for current milestone status and consult relevant ADRs. Reuse verified research unless new evidence requires revisiting it. Core is C++20; private Windows bridge is C17. Preserve working TV/controller gameplay. New milestones and installs require authorized scope.
 
 ## Project Structure
 
-`include/companion/` contains portable contracts; its `windows/` subtree is platform-specific. `src/core/` implements frames/regions; `src/adapters/{mock,windows}/` contains sources. `apps/{debug_cli,capture_cli}/` demonstrates mock/native delivery. `tests/` contains CTest and opt-in synthetic capture coverage. `docs/` holds decisions and evidence. `tools/` provides agent observability/configuration checks; `.codex/agents/` defines roles.
+`include/companion/` contains portable contracts; its `windows/` subtree is platform-specific. `src/core/` implements frames/regions; `src/adapters/{mock,windows}/` contains sources. `apps/{debug_cli,capture_cli,regions_debug}/` demonstrates delivery and region processing. `tests/` contains CTest and opt-in synthetic coverage. `docs/` holds decisions and evidence. `tools/` provides agent observability/configuration checks; `.codex/agents/` defines roles.
 
 ## Build and Test Commands
 
@@ -33,5 +33,5 @@ Communicate with the user in Turkish; write code, comments and engineering docum
 
 ## Contributions and Security
 
-No commit history establishes conventions. Use focused imperative subjects. PRs should state behavior, validation, limitations and linked issues; add screenshots for UI changes. Do not commit, push or publish without authorization. Never store PSN identifiers, tokens, registration keys, API secrets or local Chiaki settings in tracked files or logs.
+Use focused imperative English commit subjects, following existing history. PRs should state behavior, validation, limitations and linked issues; add sanitized synthetic screenshots for UI changes when helpful. Do not commit, push or publish without authorization. Never store PSN identifiers, tokens, registration keys, API secrets or local Chiaki settings in tracked files or logs.
 

@@ -1,6 +1,6 @@
 # Session Handoff
 
-Checkpoint: 2026-10-24, M2 complete; user requested a session handoff and local commits after privacy review. Code checkpoint: `3bef5fc`; use `git log --oneline` for the documentation checkpoint. No development is running. Read this first; open deeper references only as needed. Replace stale state, without transcripts or secrets.
+Checkpoint: 2026-10-24, M3 region/change-detection implementation validated with generated data; live M3 trial pending. M3 checkpoint is recorded in Git; see `git log --oneline`. Earlier checkpoints: `c98090f`, `0ef5d51` (timestamps rewritten at the user's request). Read this first; replace stale state without transcripts or secrets.
 
 ## Accepted Direction
 
@@ -8,24 +8,25 @@ Windows-first PS5 translation into Turkish; Android/iOS later. Keep the player o
 
 ## Completed and Verified
 
-- M0: user confirmed 30+ minutes, controller off/on and normal primary-account TV gameplay during secondary-account Remote Play. PC input stays enabled for the secondary account without observed main-game interference; not a universal isolation guarantee. [Evidence](m0-status.md).
-- M1: C++20 core, immutable frames, bounded mock, lifecycle, regions, CLI, tests and agent roles. Source-copy/session P2 fixed and closed.
-- M2: private C17 WGC bridge and C++20 source/CLI; no installs. Debug/Release CTest 10/10 each, capture-OFF 2/2, synthetic native tests passed. Independent review found no actionable source bug. [Results](m2-verification.md), [ADR 0003](adr/0003-windows-capture-c-abi-bridge.md).
-- User-confirmed live trial: 245 frames/5.01182 seconds, 48.8845 observed WGC FPS, zero reported errors; verified `captures/m2-live-01.png`, 1920x1080. Menu view, not sustained gameplay. Window size/FPS do not establish stream resolution/decoded FPS or translation latency.
+- M0: user-reported 30+ minutes of TV gameplay, controller restart and secondary-account streaming passed. PC input separation is functional, not universally guaranteed. [Evidence](m0-status.md).
+- M1: C++20 core, immutable frames, bounded mock, lifecycle, region geometry, CLI, tests and agent roles.
+- M2: private C17 WGC bridge and C++20 source/CLI. [Results](m2-verification.md), [ADR 0003](adr/0003-windows-capture-c-abi-bridge.md).
+- M2 live menu trial: 245 frames/5.01 seconds, 48.9 WGC FPS, zero reported errors, verified 1920x1080 PNG. Window metrics do not establish decoded FPS, stream resolution or translation latency.
+- M3 region slice: explicit frozen-preview calibration, three region selections, owned cropping and bounded RGB stabilization. Debug/Release CTest 17/17 each; capture-OFF 3/3. Generated-window UI self-tests passed in both builds: 31 observations, 3 stable events. Independent review found no actionable bug. [Verification](m3-verification.md), [ADR 0004](adr/0004-regions-and-change-detection.md).
 
 ## Next Task and Limits
 
-Next proposed scope: M3 video-content calibration, up to three selectable regions, cropping and change detection; OCR/provider decisions separately. Only normalized region metadata/mapping exists: no selection UI, pixel cropping, change detector, OCR, translation or mobile code. On resume, inspect `include/companion/regions.hpp` and `include/companion/windows/window_capture_source.hpp`, then ask Astra for the narrow M3 design before Sol implementation. Reuse established toolchain/chiaki research.
+Next: user-assisted live M3 calibration/region trial, then separate OCR-provider design. Start with `regions_debug --demo`; drag content, Enter, drag up to three regions, Enter. `C` recalibrates, `R` replaces regions, Backspace removes one, Escape exits. Live mode requires explicit PID and fresh confirmation of game content. Check real subtitle/menu changes, resizing and TV/controller continuity; measure processing/crop costs. OCR, text deduplication, translation and mobile remain unimplemented. Reuse settled research.
 
-Tested setup: a PS5 game and wireless PS5 controller; game title, local network/hardware details and screenshot hashes are retained only in ignored `.env`. Codec, numeric stream settings, HDR and actual capture GPU remain unrecorded. Do not repeat account setup or request the already-validated PNGs.
+Game/machine/network details and screenshot hashes are private in ignored `.env`; never print them. Codec, numeric stream settings, HDR and actual capture GPU remain unknown. Do not repeat account setup or request validated PNGs.
 
-Native capture needs interactive user context: sandbox `CreateForWindow` returned `0x80070424`, identical tests passed outside it. Capture only the intended game window; keep PNGs private/ignored. No hard deadline on GPU map/close.
+Native capture needs interactive context (sandbox WGC failed `0x80070424`); generated UI tests need no WGC. No hard GPU-call deadline. Thresholds can miss brief/subthreshold text; animation can prevent stabilization. Source session/dimension changes require explicit recalibration.
 
 ## Session Rules
 
-Turkish user communication; English code/comments/docs. Announce routing: Astra `gpt-6-astra` for significant design, explicit Sol `gpt-6.1-sol` for implementation. Parent configuration is not runtime attestation. [Agent/terminal guide](agent-workflow.md).
+Turkish user communication; English engineering files. Explicit Astra/Sol routing was used for M3; child runtime identity was not independently exposed. [Agent/terminal guide](agent-workflow.md).
 
-Build/test: `cmake --preset debug`, `cmake --build --preset debug`, `ctest --preset debug` (also `release`). Activity: `powershell -NoProfile -ExecutionPolicy RemoteSigned -File .\tools\watch-agents.ps1`.
+Build/test: `cmake --preset debug`, `cmake --build --preset debug`, `ctest --preset debug` (also `release`). Demo: `.\build\release\regions_debug.exe --demo`. Activity: `tools/watch-agents.ps1`.
 
-M2 is complete; M3 awaits the next session's instruction. The user authorized local checkpoint commits after privacy review; use `git log --oneline` for exact commit IDs. No push, installation or account/upstream change is authorized. `.env`, captures, logs and private Markdown are ignored. Public docs are sanitized; never log or publish private local context, PSN identifiers, tokens or registration data.
+The user authorized the local M3 checkpoint commit. No push, install, live capture or account/upstream change was performed. Captures/logs/private Markdown stay ignored. Never publish PSN identifiers, tokens, registration data or private context.
 

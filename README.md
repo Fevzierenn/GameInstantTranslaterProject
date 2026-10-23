@@ -4,7 +4,7 @@ Windows-first validation of context-aware Turkish game translation using chiaki-
 
 Start a new engineering session with [the short handoff](docs/current-state.md).
 
-Current application: **portable core/mock plus a validated Windows capture spike**. The native source passed isolated tests and a short real chiaki-ng trial: 245 frames in 5.01 seconds, about 48.9 observed WGC FPS, with a verified 1920x1080 PNG. This was a game-menu view; captured-window FPS/dimensions are not decoded stream FPS/resolution. **M0 functional feasibility passed for the tested setup** with 30+ minutes of user-reported normal TV/controller gameplay. See [M0 evidence](docs/m0-status.md) and [M2 verification](docs/m2-verification.md). No OCR, translation or mobile application is implemented.
+Current application: **portable core/mock, validated Windows capture, and a synthetic-validated region selection/change-detection tool**. M2's short real chiaki-ng trial delivered 245 frames in 5.01 seconds with a verified 1920x1080 PNG; window FPS/dimensions are not decoded stream FPS/resolution. M0 functional feasibility passed for the tested TV/controller setup. M3 adds explicit content calibration, three region selections, owned crops and stable-change suppression; its live-game validation is pending. See [M0 evidence](docs/m0-status.md), [M2 verification](docs/m2-verification.md) and [M3 verification](docs/m3-verification.md). No OCR, translation or mobile application is implemented.
 
 ## Build and Run
 
@@ -17,7 +17,7 @@ ctest --preset debug
 .\build\debug\debug_cli.exe
 ```
 
-The `release` preset provides the same commands. On the verified Windows capture build CTest runs 10 desktop-independent tests, including the original `core_tests` and `debug_cli_smoke`. No coverage threshold is defined. Capture defaults on for Windows and can be excluded:
+The `release` preset provides the same commands. On the verified Windows capture build CTest runs 17 desktop-independent tests, including portable region behavior and CLI safety checks. No coverage threshold is defined. Capture defaults on for Windows and can be excluded:
 
 ```powershell
 cmake -S . -B build/core-only -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCOMPANION_BUILD_WINDOWS_CAPTURE=OFF
@@ -25,7 +25,7 @@ cmake --build build/core-only
 ctest --test-dir build/core-only --output-on-failure
 ```
 
-This core/mock-only build has two CTest entries and needs no WinRT/D3D capture bridge.
+This core/mock/region build has three CTest entries and needs no WinRT/D3D capture bridge.
 
 Expected output in a fresh CLI process:
 
@@ -58,16 +58,45 @@ The explicit isolated UI integration test captures only its own generated color 
 
 This is deliberately excluded from ordinary CTest. It passed on the interactive desktop; the Codex sandbox's `CreateForWindow` call failed with `0x80070424`. Run desktop capture from the actual user session. See [M2 results and limitations](docs/m2-verification.md).
 
+## Region Calibration and Change Detection
+
+Try generated frames without a PS5 or capture permission:
+
+```powershell
+.\build\release\regions_debug.exe --demo
+```
+
+Drag the video-content rectangle on the frozen image and press Enter. Drag up to three regions within it and press Enter again to run. Stable crops appear below the preview. `C` recalibrates content, `R` replaces regions, Backspace removes the last region during selection, and Escape exits. Enter with no regions selects an explicitly idle configuration. Preview resizing preserves calibration; a changed source session or captured dimensions requires reselection. Same-size game layout changes require manual recalibration.
+
+After confirming that the intended chiaki window currently shows game content, use its explicit PID (and decimal HWND if needed):
+
+```powershell
+.\build\release\regions_debug.exe --pid 12345
+```
+
+This mode does not send game input or save images/settings. Region selections last only for the current run. It was built but not run against a live game during M3 verification.
+
+Default detection observes at most every 100 ms and requires at least three similar observations spanning 250 ms. Full-resolution RGB comparison tolerates small noise; moving backgrounds may never stabilize, and brief or subthreshold subtitle changes may be missed. These defaults have no measured OCR accuracy guarantee.
+
+The explicit owned-window UI test uses generated data only:
+
+```powershell
+.\build\release\regions_debug.exe --self-test --run
+```
+
+It is excluded from CTest and passed in Debug/Release. See [the M3 plan](docs/m3-plan.md) and [stabilization learning notes](docs/learning/region-stabilization.md).
+
 ## Layout and Contracts
 
 | Path | Responsibility |
 | --- | --- |
 | `include/companion/` | Portable frame, source and region interfaces |
-| `src/core/` | Immutable image storage, latest-frame slot, normalized region configuration |
+| `src/core/` | Immutable image storage, normalized geometry, owned cropping and temporal change detection |
 | `src/adapters/mock/` | Deterministic manually pumped source with bounded outstanding frames |
 | `src/adapters/windows/`, `include/companion/windows/` | Private C17 WGC bridge and public Windows-only C++ facade |
 | `apps/debug_cli/` | Mock lifecycle demonstration |
 | `apps/capture_cli/` | Explicit-target Windows capture and optional local PNG experiment |
+| `apps/regions_debug/` | Win32 frozen-preview selection, generated demo and stable-crop display |
 | `tests/` | Layout, ownership, region, cancellation, error and restart tests |
 | `.codex/agents/`, `tools/` | Agent roles, validation and selected public activity logging |
 | `docs/` | Architecture, ADRs, learning notes and verification records |
@@ -94,6 +123,7 @@ Use `-Once` for a snapshot. A script-free alternative is `Get-Content .\logs\age
 - [Ownership/backpressure learning notes](docs/learning/frame-ownership-and-backpressure.md)
 - [Task 2 verification](docs/task-2-verification.md)
 - [Windows capture decision](docs/adr/0003-windows-capture-c-abi-bridge.md), [platform-boundary learning notes](docs/learning/native-platform-boundary.md) and [third-party notices](THIRD_PARTY_NOTICES.md)
+- [Region pipeline decision](docs/adr/0004-regions-and-change-detection.md) and [M3 verification](docs/m3-verification.md)
 
 Keep secrets and local Chiaki configuration outside the repository. No source from chiaki-ng is vendored; preserve upstream notices and applicable source obligations if a future fork is distributed. Local checkpoint commits were authorized after bootstrap. No push or dependency installation was performed. Private machine/game details belong in ignored `.env`; all captured media and `docs/private/` are excluded from Git. Review Markdown before staging; `.env` is private handoff data, not an application configuration loader.
 

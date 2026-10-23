@@ -10,8 +10,11 @@
 | Task 2 / M2 implementation | Explicit `gpt-6.1-sol` | Worker confirmed Sol harness identity; implemented core/mock and Windows capture, tests and review improvements. |
 | Task 2 / M2 reviewer | Explicit `gpt-6.1-sol`, high reasoning | Read-only reviews completed; runtime identity was not independently visible. M2 had no actionable source bug; optional CLI diagnostic assertions were implemented. |
 | Tester role | Configured `gpt-6.1-sol`, medium | Available configuration only; no separate tester was needed for this milestone. |
+| M3 architect | Explicit `gpt-6-astra` | Produced ADR 0004 and concrete region/UI design; child runtime model identity was not independently exposed. |
+| M3 core and native UI | Two explicit `gpt-6.1-sol` workers | Separate file ownership; implemented portable processing and Win32 debug tool. Child runtime identity was not independently exposed. |
+| M3 reviewer | Explicit `gpt-6.1-sol`, high | Independent read-only review found no verified actionable bug; child runtime identity was not independently exposed. |
 
-The coordinator sends scoped assignments; agents send findings/results back. Architecture belongs to Astra; Sol implements and fixes code. Agents do not automatically share private reasoning. A role name alone does not select a model. Across new sessions, use [the handoff](current-state.md) and ADRs rather than assuming old agent threads are available. All M2 specialist tasks are finished.
+The coordinator sends scoped assignments; agents send findings/results back. Architecture belongs to Astra; Sol implements and fixes code. Agents do not automatically share private reasoning. A role name alone does not select a model. Across new sessions, use [the handoff](current-state.md) and ADRs rather than assuming old agent threads are available. M2 and M3 specialist tasks are finished; the coordinator ran final integration checks.
 
 ## Start a Terminal Session with an Explicit Model
 
