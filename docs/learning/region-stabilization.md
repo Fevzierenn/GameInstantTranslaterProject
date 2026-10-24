@@ -26,6 +26,8 @@ Keeping the candidate anchor fixed matters: updating it after every small differ
 
 ## Performance Interpretation
 
+The display cadence and downstream-work cadence serve different purposes. A live region thumbnail can refresh from every eligible new frame while the detector withholds unstable work. Holding only the last stable crop can look like broken capture during motion. The debug UI therefore labels live and last-stable cards separately; direct stride-aware sampling keeps display thumbnails bounded without copying each full region. Live refresh must not manufacture extra OCR candidates or stable events.
+
 The initial 100 ms cadence, 250 ms stability interval and RGB thresholds are engineering defaults, not measured OCR accuracy or end-to-end latency guarantees. Detection scans selected regions; cropping allocates only for newly stable updates with available output capacity. Measure host processing and crop work separately from capture, PNG encoding and future OCR/translation. Synthetic tests establish behavior, not PS5 performance.
 
 See [ADR 0004](../adr/0004-regions-and-change-detection.md) and the [implementation specification](../m3-plan.md).

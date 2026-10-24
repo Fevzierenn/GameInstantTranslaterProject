@@ -25,8 +25,8 @@ Existing MinGW GCC 16.1.0, CMake 4.4.1 and Ninja 1.13.2 were used. Final builds 
 | Debug configure/build/CTest | PASS, 17/17 |
 | Release configure/build/CTest | PASS, 17/17 |
 | Capture-OFF configure/build/CTest | PASS, 3/3; C++ core only |
-| Debug `regions_debug --self-test --run` | PASS, 31 generated observations, 3 stable events |
-| Release `regions_debug --self-test --run` | PASS, 31 generated observations, 3 stable events |
+| Debug `regions_debug --self-test --run` | PASS, latest: 40 generated observations, 3 stable events |
+| Release candidate `regions_debug --self-test --run` | PASS, latest: 40 generated observations, 3 stable events |
 | Independent source review | No verified actionable finding |
 | Live-game region selection/accuracy/performance | IN PROGRESS; tool launched, manual outcomes pending |
 
@@ -43,6 +43,18 @@ The user repeatedly found the two Enter stages unclear; this was usability evide
 The extended self-test exercises actual `WM_KEYDOWN`/`WM_COMMAND` paths, disabled actions, repeated Enter with no regions, focused-button Enter/C/R handling and focus restoration after dragging. Debug/Release builds and CTest passed again, 17/17 each, without reported compiler warnings. Both updated UI self-tests passed with 31 generated observations and 3 stable events. A focused independent read-only review reported no verified actionable finding. Capture-OFF was not rerun for this UI-only change; the earlier 3/3 result remains historical.
 
 The updated Release live tool was launched after the user's ongoing game-content confirmation. Its ignored phase-only stdout reported `first_frame_observed`, and an interactive process check confirmed a responding window. This proves that the application accepted a live frame; it does not establish correct content calibration, stable crops, OCR accuracy or performance. Manual selection/event outcomes remain pending. No image was exported or account/game input sent.
+
+Subsequent live diagnostics reached `phase=running selected_regions=2`. Before the latest reconfiguration, the same application instance reported 19 cumulative stable-region events. This verifies live detector event production across those earlier selections; it is neither the latest configuration's event count nor recognition accuracy. Visual crop correctness, timing distributions and renewed TV/controller continuity remain unverified, so the full live gate is still open.
+
+## Live Preview Separation
+
+The user reported moving main video with old bottom-region images. The implementation held last-stable snapshots by design; the UI did not provide continuous region previews. Before restarting, diagnostics reached 29 cumulative stable events, supporting continued live processing rather than a proven acquisition failure.
+
+The UI now presents three live/frozen-selection cards and three independent last-stable cards. Live thumbnails sample directly from checked content-relative source bounds using the frame stride, at most every 100 ms. No full-size crop is allocated for display refresh; six 140x110 BGRA buffers bound retained thumbnail pixels to 369,600 bytes, excluding transient replacements and full-frame/capture storage. Detector timing and output suppression are unchanged.
+
+Debug and Release-candidate builds completed without reported warnings; CTest passed 17/17 in each. Both expanded UI self-tests passed with 40 generated observations and 3 stable events. New deterministic padded-frame checks verify 50 ms throttling and eight alternating frames advancing live pixels/sequence without changing the prior stable snapshot or emitting unstable work. Geometry invalidation clears both card sets. A focused read-only review found no verified actionable bug. The standard Release target was rebuilt from the same source after normally closing the old debug window.
+
+Only the region tool was restarted; chiaki-ng was left running. The new instance reported its first frame and exposed a responding window. Its live-card visual result and the new manual selections still need user validation. No image export, account action, game input or performance claim was made.
 
 ## Limits and Next Step
 

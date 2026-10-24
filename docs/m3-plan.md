@@ -69,6 +69,8 @@ Use one Win32 window and `StretchDIBits` aspect-fit preview. Show keyboard instr
 
 During selection retain exactly one immutable frozen frame; release live previews promptly. Keep pumping capture as needed, discard new data during editing, and invalidate a frozen edit if newly observed capture dimensions/session differ. On resume release frozen frame. Native source, UI and pipeline share the owner thread; a short timer pumps capture, while sample gating bounds detector work. Report stable-event count/region index/generation and crop preview without OCR text or screenshot persistence. No game input, disk settings, automatic PNGs or network work.
 
+Live feedback showed that stable snapshots could be mistaken for stalled acquisition. The diagnostic UI now displays separate live and last-stable cards per region. Live cards sample directly from mapped source rows at a 100 ms acquisition-time cadence, independently of detector eligibility. At most six 140x110 BGRA thumbnails are retained; no full-size crop allocation is needed for display refresh. Editing cards are explicitly frozen. Session/configuration/geometry invalidation clears both sets. Last-stable cards update only on genuine detector events. Diagnostics report actual frame sequence progress at most every five seconds, not decoded FPS.
+
 ## Acceptance and verification
 
 1. Debug/Release ordinary CTest pass with assertions/checks active; core-only build includes portable M3 tests. Ordinary tests never start capture or show UI.

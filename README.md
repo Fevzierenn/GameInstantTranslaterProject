@@ -66,7 +66,7 @@ Try generated frames without a PS5 or capture permission:
 .\build\release\regions_debug.exe --demo
 ```
 
-The Turkish step banner shows the current stage. Drag the video-content rectangle and click **Oyun alanını onayla**. Then drag one to three subtitle/menu regions and click **Seçilen bölgelerle başlat**. Enter uses the same stage transition; it cannot start without a selected region. Selection thumbnails appear immediately and remain labelled as previews until each region produces its own stable update. `C` recalibrates content, `R` replaces regions, Backspace removes the last region, and Escape exits. Preview resizing preserves calibration; a changed source session or captured dimensions requires reselection. Same-size game layout changes require manual recalibration.
+The Turkish step banner shows the current stage. Drag the video-content rectangle and click **Oyun alanını onayla**. Then drag one to three subtitle/menu regions and click **Seçilen bölgelerle başlat**. Enter uses the same stage transition; it cannot start without a selected region. Each region has two cards: **Canlı** refreshes from new frames at a bounded 100 ms cadence; **Son kararlı** holds the last stable detector output and may remain old during motion. Editing uses a **Donmuş seçim** preview. Live refresh never triggers extra detector events. `C` recalibrates content, `R` replaces regions, Backspace removes the last region, and Escape exits. Preview resizing preserves calibration; a changed source session or captured dimensions requires reselection. Same-size game layout changes require manual recalibration.
 
 After confirming that the intended chiaki window currently shows game content, use its explicit PID (and decimal HWND if needed):
 
@@ -74,7 +74,7 @@ After confirming that the intended chiaki window currently shows game content, u
 .\build\release\regions_debug.exe --pid 12345
 ```
 
-This mode does not send game input or save images/settings. Region selections last only for the current run. A live manual trial has started; the updated tool reported its first received frame, but live region/event outcomes remain pending. Sparse stdout diagnostics contain only phase names, selected-region counts and stable-event counts; redirected diagnostics belong in ignored `logs/`.
+This mode does not send game input or save images/settings. Region selections last only for the current run. A live trial produced detector events; visual validation of the new live cards remains pending. Sparse stdout diagnostics contain phase/count data and observed frame sequence progress at most once per five seconds; redirected diagnostics belong in ignored `logs/`.
 
 Default detection observes at most every 100 ms and requires at least three similar observations spanning 250 ms. Full-resolution RGB comparison tolerates small noise; moving backgrounds may never stabilize, and brief or subthreshold subtitle changes may be missed. These defaults have no measured OCR accuracy guarantee.
 

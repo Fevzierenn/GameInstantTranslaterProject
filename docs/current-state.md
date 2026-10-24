@@ -1,6 +1,6 @@
 # Session Handoff
 
-Checkpoint: 2026-10-24, M3 `0284e21` plus verified UI-clarity changes; see latest Git log. Updated live tool received a frame; region/event validation remains pending. Replace stale state without transcripts or secrets.
+Checkpoint: 2026-10-24, M3 `0284e21`, UI clarity `306d1f6`, and live/stable preview separation (see latest Git log). Restarted tool received a frame; new live-card validation remains pending. Replace stale state without transcripts or secrets.
 
 ## Accepted Direction
 
@@ -10,11 +10,11 @@ Windows-first Turkish PS5 translation; mobile later. Preserve TV/controller game
 
 - M0: user-reported 30+ minutes of TV gameplay, controller restart and secondary-account streaming passed; input isolation is not universally guaranteed. [Evidence](m0-status.md).
 - M1/M2: portable C++20 core and private C17 WGC bridge. Live menu trial: 245 frames/5.01 seconds, valid 1920x1080 PNG; not decoded FPS or translation latency. [Results](m2-verification.md).
-- M3 region slice and UX fix: calibration, three regions, owned crops, bounded stabilization, Turkish steps/buttons, immediate labelled previews and empty-selection guards. Updated Debug/Release CTest 17/17 each; UI tests 31 observations/3 events. Capture-OFF previously 3/3, not rerun for UI-only changes. Independent reviews found no actionable bug. [Verification](m3-verification.md), [ADR 0004](adr/0004-regions-and-change-detection.md).
+- M3: calibration, three regions, owned crops, bounded stabilization, Turkish steps/buttons and empty-selection guards. Separate live/last-stable cards now fix stale-preview confusion. Debug/Release-candidate CTest 17/17 each; UI tests 40 observations/3 events. Standard Release rebuilt. Capture-OFF previously 3/3, not rerun for UI-only changes. Reviews found no actionable bug. [Verification](m3-verification.md).
 
 ## Next Task and Limits
 
-Updated UI is open for the confirmed live game. First frame and a responding window were verified. Phase diagnostics reached `regions` with zero selected regions: content was confirmed, subtitle selection still pending. Computer Use cannot initialize (Node runtime path missing); use phase-only ignored `logs/m3-live-ui-*.log`, not screenshots/private data. Check processes before relaunching.
+The user reported moving video but stale ROI cards; those held last-stable snapshots, not live views. Old instance produced 29 cumulative stable events. It was normally closed and the updated tool opened against the confirmed game, receiving its first frame. Reselect content/regions, then verify **Canlı** updates while **Son kararlı** may stay old. New live-card correctness and TV/controller continuity remain unverified. Computer Use runtime is missing; use safe ignored `logs/m3-live-ui-*.log` diagnostics, including bounded sequence-progress events. Check processes before relaunching.
 
 Flow: drag game content, click **Oyun alanını onayla**; draw 1-3 subtitle rectangles, click **Seçilen bölgelerle başlat**. `C` recalibrates, `R` replaces regions, Escape exits. Verify live crops/events and TV gameplay before closing the gate. OCR, text deduplication, translation and mobile remain unimplemented.
 

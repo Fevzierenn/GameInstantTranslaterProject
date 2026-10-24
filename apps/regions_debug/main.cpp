@@ -23,7 +23,7 @@ constexpr int primary_action_id = 1001;
 using namespace companion;
 struct Rect { double x, y, w, h; };
 enum class Mode { content, regions, running };
-struct Thumbnail { bool stable=false; int width=0, height=0; std::vector<std::byte> pixels; };
+struct Thumbnail { std::uint64_t sequence=0; int width=0, height=0; std::vector<std::byte> pixels; };
 // All source, pipeline, frame and window operations belong to the message-loop thread.
 struct App {
     HWND window=nullptr, primary_action=nullptr;
@@ -43,7 +43,10 @@ struct App {
     Mode diagnostic_mode=Mode::content;
     std::size_t diagnostic_regions=0;
     std::uint64_t run_events=0;
-    std::vector<Thumbnail> thumbnails{3};
+    std::vector<Thumbnail> thumbnails{3}, live_thumbnails{3};
+    std::uint64_t live_sequence=0;
+    bool live_sampled=false, live_diagnostic_started=false;
+    std::chrono::steady_clock::time_point live_sample_time{}, live_diagnostic_time{};
     std::uint64_t observed_session=0;
     std::size_t observed_width=0, observed_height=0;
     ~App() {
@@ -95,7 +98,12 @@ struct App {
         sync_action();
         InvalidateRect(window,nullptr,FALSE);
     }
-    void clear_outputs() { for(auto& t:thumbnails) t={}; selection_preview=false; }
+    void clear_outputs() {
+        for(auto& t:thumbnails) t={};
+        for(auto& t:live_thumbnails) t={};
+        selection_preview=false; live_sampled=false; live_sequence=0;
+        live_diagnostic_started=false; live_sample_time={}; live_diagnostic_time={};
+    }
     bool action_ready() const {
         return !fatal_error && frozen && ((mode==Mode::content && config.content.width>0 && config.content.height>0)
             || (mode==Mode::regions && !config.regions.empty()));
@@ -116,32 +124,58 @@ struct App {
         key(VK_RETURN);
         SetFocus(window);
     }
-    static Thumbnail thumbnail(const Frame& frame) {
+    // Sample directly from source rows; preview memory never scales with full ROI area.
+    static Thumbnail thumbnail(const Frame& frame, PixelRegion bounds) {
         Thumbnail t;
         const auto& m=frame.metadata();
-        const double scale=std::min(1.0,std::min(280.0/m.width,110.0/m.height));
-        t.width=std::max(1,static_cast<int>(m.width*scale));
-        t.height=std::max(1,static_cast<int>(m.height*scale));
+        if (!bounds.width || !bounds.height || bounds.x>m.width || bounds.y>m.height ||
+            bounds.width>m.width-bounds.x || bounds.height>m.height-bounds.y)
+            throw std::invalid_argument("Invalid preview bounds");
+        t.sequence=m.sequence_id;
+        const double scale=std::min(1.0,std::min(140.0/bounds.width,110.0/bounds.height));
+        t.width=std::max(1,static_cast<int>(bounds.width*scale));
+        t.height=std::max(1,static_cast<int>(bounds.height*scale));
         t.pixels.resize(static_cast<std::size_t>(t.width*t.height*4));
         for(int y=0;y<t.height;++y) for(int x=0;x<t.width;++x) {
-            const auto sy=static_cast<std::size_t>(y)*m.height/t.height;
-            const auto sx=static_cast<std::size_t>(x)*m.width/t.width;
+            const auto sy=bounds.y+static_cast<std::size_t>(y)*bounds.height/t.height;
+            const auto sx=bounds.x+static_cast<std::size_t>(x)*bounds.width/t.width;
             std::copy_n(frame.pixels().data()+sy*m.stride+sx*4,4,t.pixels.data()+(y*t.width+x)*4);
         }
         return t;
     }
+    void sample_regions(const Frame& frame) {
+        const auto& m=frame.metadata();
+        Regions content;
+        content.set(std::span<const NormalizedRegion>(&config.content,1));
+        const auto area=content.map(m.width,m.height).front();
+        Regions regions;
+        regions.set(config.regions);
+        auto bounds=regions.map(area.width,area.height);
+        for(std::size_t i=0;i<bounds.size();++i) {
+            bounds[i].x+=area.x; bounds[i].y+=area.y;
+            live_thumbnails[i]=thumbnail(frame,bounds[i]);
+        }
+    }
     void refresh_selection_preview() {
         clear_outputs();
         if (!frozen || config.regions.empty()) return;
-        const auto& m=frozen->metadata();
-        Regions content;
-        content.set(std::span<const NormalizedRegion>(&config.content,1));
-        const auto content_crop=crop_frame(*frozen,content.map(m.width,m.height).front());
-        Regions regions;
-        regions.set(config.regions);
-        const auto bounds=regions.map(content_crop->metadata().width,content_crop->metadata().height);
-        for(std::size_t i=0;i<bounds.size();++i) thumbnails[i]=thumbnail(*crop_frame(*content_crop,bounds[i]));
+        sample_regions(*frozen);
         selection_preview=true;
+    }
+    void refresh_live_preview(const Frame& frame) {
+        const auto& m=frame.metadata();
+        if (config.regions.empty() || (live_sampled && (m.sequence_id<=live_sequence ||
+            m.acquired_at-live_sample_time<std::chrono::milliseconds(100)))) return;
+        sample_regions(frame);
+        selection_preview=false; live_sampled=true;
+        live_sequence=m.sequence_id; live_sample_time=m.acquired_at;
+        const auto now=std::chrono::steady_clock::now();
+        if (!live_diagnostic_started || now-live_diagnostic_time>=std::chrono::seconds(5)) {
+            std::cout << (live_diagnostic_started?"live_preview_progress":"first_live_preview")
+                << " sequence=" << live_sequence << " selected_regions=" << config.regions.size()
+                << " stable_events=" << events << std::endl;
+            live_diagnostic_started=true; live_diagnostic_time=now;
+        }
     }
     void edit(bool content) {
         if(!preview) return;
@@ -164,7 +198,7 @@ struct App {
             else if(mode==Mode::regions) {
                 const auto& m=frozen->metadata(); config.session_id=m.session_id; config.frame_width=m.width; config.frame_height=m.height;
                 pipeline.configure(config); run_events=0; frozen.reset(); mode=Mode::running;
-                message=L"\u0130zleme ba\u015flad\u0131. Hen\u00fcz kararl\u0131 de\u011fi\u015fim yok; se\u00e7imin \u00f6nizlemesi a\u015fa\u011f\u0131da";
+                message=L"\u0130zleme ba\u015flad\u0131. Hen\u00fcz kararl\u0131 de\u011fi\u015fim yok; canl\u0131 b\u00f6lgeler a\u015fa\u011f\u0131da";
             }
         }
         sync_action();
@@ -200,11 +234,11 @@ struct App {
         for(const auto& u:updates) {
             ++events; ++run_events;
             auto& output=thumbnails.at(u.region_index);
-            output=thumbnail(*u.crop);
-            output.stable=true;
-            selection_preview=std::any_of(thumbnails.begin(),thumbnails.end(),[](const Thumbnail& t){ return !t.pixels.empty() && !t.stable; });
+            const auto& cm=u.crop->metadata();
+            output=thumbnail(*u.crop,{0,0,cm.width,cm.height});
             message=L"Kararl\u0131 g\u00f6r\u00fcnt\u00fc de\u011fi\u015fimi alg\u0131land\u0131: b\u00f6lge "+std::to_wstring(u.region_index+1)+L". Bu bir OCR veya \u00e7eviri sonucu de\u011fildir";
         }
+        refresh_live_preview(*preview);
         if (!updates.empty()) std::cout << "new_stable_events=" << updates.size() << " stable_events=" << events << std::endl;
     }
     void tick() {
@@ -237,7 +271,7 @@ struct App {
         SelectObject(dc,old_font); DeleteObject(banner);
         text(12,65,mode==Mode::content ? L"1. Fareyi bas\u0131l\u0131 tutup oyun g\u00f6r\u00fcnt\u00fcs\u00fcn\u00fcn \u00e7evresini \u00e7izin.  2. Oyun alan\u0131n\u0131 onayla d\u00fc\u011fmesine t\u0131klay\u0131n." :
             mode==Mode::regions ? L"1. Oyun i\u00e7inde altyaz\u0131 alan\u0131n\u0131 \u00e7izin (en fazla 3).  2. Se\u00e7ilen b\u00f6lgelerle ba\u015flat d\u00fc\u011fmesine t\u0131klay\u0131n." :
-            run_events ? L"A\u015fa\u011f\u0131da son kararl\u0131 g\u00f6r\u00fcnt\u00fc de\u011fi\u015fimlerinin k\u0131rp\u0131mlar\u0131 g\u00f6sterilir." :
+            run_events ? L"Canl\u0131: g\u00fcncel b\u00f6lge g\u00f6r\u00fcnt\u00fcs\u00fc. Son kararl\u0131: son alg\u0131lanan sabit de\u011fi\u015fim; eski kalabilir." :
             L"\u0130zleme \u00e7al\u0131\u015f\u0131yor; hen\u00fcz kararl\u0131 de\u011fi\u015fim alg\u0131lanmad\u0131. Sabit kalan g\u00f6r\u00fcnt\u00fc yeni olay \u00fcretmez.");
         text(12,87,L"Se\u00e7ilen altyaz\u0131 b\u00f6lgesi: "+std::to_wstring(config.regions.size())+L" / 3    |    OCR ve \u00e7eviri hen\u00fcz uygulanmad\u0131.");
         text(12,109,fatal_error ? fatal_error : message);
@@ -251,7 +285,20 @@ struct App {
             if(config.content.width>0) { const auto c = content_display();outline(dc,c,RGB(50,255,70)); for(const auto& n:config.regions) outline(dc,{c.x+n.x*c.w,c.y+n.y*c.h,n.width*c.w,n.height*c.h},RGB(255,210,40)); }
             if(dragging) outline(dc,{static_cast<double>(std::min(start.x,finish.x)),static_cast<double>(std::min(start.y,finish.y)),static_cast<double>(std::abs(start.x-finish.x)),static_cast<double>(std::abs(start.y-finish.y))},RGB(255,255,255));
         }
-        for(std::size_t i=0;i<thumbnails.size();++i) { const auto& t=thumbnails[i]; const int slot=std::max(1L,(client.right-24)/3); int x=12+static_cast<int>(i)*slot; text(x,client.bottom-155,(t.stable?L"Kararl\u0131 de\u011fi\u015fim ":L"Se\u00e7im \u00f6nizlemesi ")+std::to_wstring(i+1)); if(!t.pixels.empty()) { const double scale=std::min(1.0,static_cast<double>(std::max(1,slot-12))/t.width); bitmap(dc,{static_cast<double>(x),static_cast<double>(client.bottom-132),t.width*scale,t.height*scale},t.pixels.data(),t.width,t.height); } }
+        const int slot=std::max(1L,(client.right-24)/3);
+        const int card=std::max(1,(slot-12)/2);
+        for(std::size_t i=0;i<live_thumbnails.size();++i) {
+            const int x=12+static_cast<int>(i)*slot;
+            auto draw_card=[&](int left,const Thumbnail& t,const std::wstring& label) {
+                RECT label_bounds{left,client.bottom-155,left+card,client.bottom-132};
+                DrawTextW(dc,label.c_str(),static_cast<int>(label.size()),&label_bounds,DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX);
+                if(t.pixels.empty()) return;
+                const double scale=std::min(1.0,static_cast<double>(card)/t.width);
+                bitmap(dc,{static_cast<double>(left),static_cast<double>(client.bottom-132),t.width*scale,t.height*scale},t.pixels.data(),t.width,t.height);
+            };
+            draw_card(x,live_thumbnails[i],(selection_preview?L"Donmu\u015f se\u00e7im ":L"Canl\u0131 ")+std::to_wstring(i+1));
+            draw_card(x+card+4,thumbnails[i],L"Son kararl\u0131 "+std::to_wstring(i+1));
+        }
 
     }
 };
@@ -364,20 +411,49 @@ void self_test(App& a) {
     click(); require(a.mode==Mode::regions && !a.pipeline.configured(),"Disabled button started zero-region run");
     for(int i=0;i<4;++i) { select(); }
     require(a.config.regions.size()==3,"Three region cap failed");
-    require(a.selection_preview && !a.thumbnails[0].pixels.empty() && a.events==0,"Immediate selection preview missing or mislabelled");
+    require(a.selection_preview && !a.live_thumbnails[0].pixels.empty() && a.thumbnails[0].pixels.empty() && a.events==0,"Immediate selection preview missing or mislabelled");
     key(VK_BACK);require(a.config.regions.size()==2,"Backspace failed");
     const auto r=a.selectable();drag({static_cast<LONG>(r.x+2),static_cast<LONG>(r.y+2)},{-10,-10});require(a.config.regions.size()==2,"Outside drag not rejected");
     const auto original=a.config.content;SetWindowPos(a.window,nullptr,0,0,820,700,SWP_NOMOVE|SWP_NOZORDER);require(a.config.content.width==original.width,"Viewport resize invalidated calibration");
     select();require(a.config.regions.size()==3,"Resized viewport selection failed");
     SetFocus(a.primary_action); click();
     require(a.pipeline.configured() && a.mode==Mode::running && GetFocus()==a.window,"Button configuration/focus failed");
-    require(a.selection_preview && !IsWindowEnabled(a.primary_action),"Running should retain selection preview until stable result");
+    require(a.selection_preview && !IsWindowEnabled(a.primary_action),"Running should retain frozen preview until first live frame");
     for(int i=0;i<16;++i) { a.tick(); Sleep(30); }
     require(a.events == 3, "Expected one stable event per selected region");
     require(!a.selection_preview && std::all_of(a.thumbnails.begin(), a.thumbnails.end(), [](const Thumbnail& t) { return !t.pixels.empty(); }), "Stable crop previews missing");
     const auto stable_events = a.events;
     for (int i = 0; i < 12; ++i) { a.tick(); Sleep(30); }
     require(a.events == stable_events, "Unchanged input emitted again");
+    // Fast-changing padded frames must refresh live cards without replacing stable snapshots.
+    const auto stable_pixels=a.thumbnails[0].pixels;
+    const auto stable_sequence=a.thumbnails[0].sequence;
+    const auto live_before=a.live_sequence;
+    auto generated=a.preview->metadata();
+    generated.stride=generated.width*4+16;
+    generated.acquired_at=a.live_sample_time;
+    auto changing_frame=[&](unsigned color,std::chrono::milliseconds elapsed) {
+        generated.sequence_id=++a.sequence;
+        generated.acquired_at+=elapsed;
+        std::vector<std::byte> pixels(generated.stride*generated.height,std::byte{99});
+        for(std::size_t y=0;y<generated.height;++y)
+            std::fill_n(pixels.data()+y*generated.stride,generated.width*4,static_cast<std::byte>(color));
+        return Frame::copy(generated,pixels);
+    };
+    a.accept(changing_frame(20,std::chrono::milliseconds(50)));
+    require(a.live_sequence==live_before,"Live preview ignored 100ms cadence");
+    for(int i=0;i<8;++i) {
+        const unsigned color=i%2?200:20;
+        a.accept(changing_frame(color,std::chrono::milliseconds(100)));
+        require(a.live_sequence==generated.sequence_id && a.live_thumbnails[0].sequence==generated.sequence_id,
+            "Changing live preview did not advance frame sequence");
+        const auto& live=a.live_thumbnails[0];
+        require(!live.pixels.empty() && live.pixels.front()==static_cast<std::byte>(color) && live.pixels.back()==static_cast<std::byte>(color),
+            "Live preview sampling ignored padded stride or newest pixels");
+        require(live.width<=140 && live.height<=110 && live.pixels.size()<=140*110*4,"Live preview memory bound exceeded");
+        require(a.events==stable_events && a.thumbnails[0].sequence==stable_sequence && a.thumbnails[0].pixels==stable_pixels,
+            "Live preview changed stable snapshot or emitted an unstable event");
+    }
     key('R');require(a.frozen!=nullptr,"R did not freeze");
     select(); SetFocus(a.primary_action); SendMessageW(a.primary_action,WM_KEYDOWN,'C',0);
     require(a.mode==Mode::content && a.config.content.width==0,"Focused button C did not recalibrate");
@@ -386,6 +462,7 @@ void self_test(App& a) {
     require(a.mode==Mode::regions && a.config.regions.empty(),"Focused button R did not clear regions");
     select(); require(GetFocus()==a.window,"Preview drag did not restore parent keyboard focus");
     a.accept(a.demo_frame(800,500));require(a.mode==Mode::content && a.config.regions.empty() && a.config.content.width==0 && !a.pipeline.configured(),"Geometry change during edit not invalidated");
+    require(a.live_thumbnails[0].pixels.empty() && a.thumbnails[0].pixels.empty(),"Geometry change retained old preview cards");
     select();key(VK_RETURN);select();key(VK_RETURN);a.accept(a.demo_frame(800,500,2));require(a.mode==Mode::content && !a.pipeline.configured(),"Session change not invalidated");
     select(); key(VK_RETURN);
     require(!IsWindowEnabled(a.primary_action),"Zero-region action should remain disabled");
