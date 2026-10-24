@@ -1,6 +1,6 @@
 # Session Handoff
 
-Checkpoint: 2026-10-24, M3 `0284e21`, UI clarity `306d1f6`, and live/stable preview separation (see latest Git log). Restarted tool received a frame; new live-card validation remains pending. Replace stale state without transcripts or secrets.
+Checkpoint: 2026-10-24, M3 `0284e21`, clarity `306d1f6`, preview split `8db6760`. User confirms live ROI updates and tentatively reports the controlled last-stable transition worked. Record preliminary live success, not measured accuracy/performance. Replace stale state without transcripts or secrets.
 
 ## Accepted Direction
 
@@ -14,9 +14,9 @@ Windows-first Turkish PS5 translation; mobile later. Preserve TV/controller game
 
 ## Next Task and Limits
 
-The user reported moving video but stale ROI cards; those held last-stable snapshots, not live views. Old instance produced 29 cumulative stable events. It was normally closed and the updated tool opened against the confirmed game, receiving its first frame. Reselect content/regions, then verify **Canlı** updates while **Son kararlı** may stay old. New live-card correctness and TV/controller continuity remain unverified. Computer Use runtime is missing; use safe ignored `logs/m3-live-ui-*.log` diagnostics, including bounded sequence-progress events. Check processes before relaunching.
+User confirmed **Canlı** updates and, after the stationary-menu/text transition check, tentatively answered that it appeared to work. Diagnostics independently showed increasing frame sequences, three selected regions and 17 cumulative stable events. Basic live behavior has preliminary user support; no repeated accuracy/latency benchmark or new long-run controller check was performed. Do not request the same setup/screenshots again. Computer Use runtime is missing; use safe ignored `logs/m3-live-ui-*.log`. Check processes before relaunching.
 
-Flow: drag game content, click **Oyun alanını onayla**; draw 1-3 subtitle rectangles, click **Seçilen bölgelerle başlat**. `C` recalibrates, `R` replaces regions, Escape exits. Verify live crops/events and TV gameplay before closing the gate. OCR, text deduplication, translation and mobile remain unimplemented.
+Next proposed task: Astra's narrow OCR-provider/orchestration design, then Sol implementation in separately approved scope. OCR, text deduplication, translation and mobile remain unimplemented. UI flow: content rectangle, **Oyun alanını onayla**, 1-3 regions, **Seçilen bölgelerle başlat**; `R` replaces regions, `C` recalibrates, Escape exits.
 
 Game/machine details are private in ignored `.env`; never print them. Codec, numeric stream settings, HDR and actual GPU remain unknown. Do not repeat account setup or request validated PNGs.
 
@@ -28,5 +28,5 @@ Turkish communication; English engineering files. M3 used explicit Astra/Sol rou
 
 Build/test: `cmake --preset debug`, `cmake --build --preset debug`, `ctest --preset debug` (also `release`). Demo: `.\build\release\regions_debug.exe --demo`. Activity: `tools/watch-agents.ps1`.
 
-No push, install, input injection, image export or account/upstream change. Keep captures/logs/private context ignored. Leave the tool open; do not mark live validation passed without results.
+No push, install, input injection, image export or account/upstream change. Keep captures/logs/private context ignored. Leave the tool open; preserve the tentative user-evidence label.
 
