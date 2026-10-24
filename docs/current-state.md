@@ -1,6 +1,6 @@
 # Session Handoff
 
-Checkpoint: 2026-10-24. Live-region evidence recorded in `6ee84c6`; the next OCR slice now has a proposed design. Read this handoff first and replace stale state rather than append transcripts. Never record secrets.
+Checkpoint: 2026-10-24. OCR design committed in `0fe3af3` and presented to the user. Session paused at the user's request to conserve remaining tokens; no implementation approval received. Read this handoff first and replace stale state rather than append transcripts. Never record secrets.
 
 ## Accepted Direction
 
@@ -15,9 +15,11 @@ Windows-first Turkish PS5 translation; mobile later. Preserve TV/controller game
 
 ## Exact Next Step
 
-Present the design for approval, then explicitly route Sol implementation of portable OCR contracts/scheduler and deterministic fake-provider tests. No engine is needed for that first step. Real-engine integration additionally needs an approved, versioned local Windows executable/DLL bundle and English model, with provenance/hashes. No dependency installation was authorized or performed. [Research](ocr-feasibility.md) documents missing prerequisites: Tesseract not found in checked locations; Windows OCR factory activation alone does not establish supported usable OCR.
+Resume from [the existing plan](ocr-plan.md), without repeating research or account setup. After implementation approval, explicitly route Sol implementation of portable OCR contracts/scheduler and deterministic fake-provider tests. No engine is needed for that first step. Real-engine integration additionally needs an approved, versioned local Windows executable/DLL bundle and English model, with provenance/hashes. No dependency installation was authorized or performed. [Research](ocr-feasibility.md) documents missing prerequisites: Tesseract not found in checked locations; Windows OCR factory activation alone does not establish supported usable OCR.
 
 OCR, text deduplication, translation and mobile remain unimplemented. This checkpoint changes documents only; application tests were not rerun. Do not claim OCR accuracy or latency.
+
+Local Git-history backups are kept under ignored `build/session-backup/`; they include committed history only, excluding ignored `.env`, media and logs. These local backups do not protect against disk loss and have not been uploaded.
 
 ## Session Rules and Limits
 
