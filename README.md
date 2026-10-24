@@ -4,7 +4,7 @@ Windows-first validation of context-aware Turkish game translation using chiaki-
 
 Start a new engineering session with [the short handoff](docs/current-state.md).
 
-Current application: **portable core/mock, validated Windows capture, and a synthetic-validated region selection/change-detection tool**. M2's short real chiaki-ng trial delivered 245 frames in 5.01 seconds with a verified 1920x1080 PNG; window FPS/dimensions are not decoded stream FPS/resolution. M0 functional feasibility passed for the tested TV/controller setup. M3 adds explicit content calibration, three region selections, owned crops and stable-change suppression; its live-game validation is pending. See [M0 evidence](docs/m0-status.md), [M2 verification](docs/m2-verification.md) and [M3 verification](docs/m3-verification.md). No OCR, translation or mobile application is implemented.
+Current application: **portable core/mock, validated Windows capture, and a region selection/change-detection tool with preliminary live validation**. M2's short real chiaki-ng trial delivered 245 frames in 5.01 seconds with a verified 1920x1080 PNG; window FPS/dimensions are not decoded stream FPS/resolution. M0 functional feasibility passed for the tested TV/controller setup. M3 adds explicit content calibration, three region selections, owned crops and stable-change suppression. The user confirms live previews and tentatively reports a successful stable transition; accuracy and latency remain unmeasured. See [M0 evidence](docs/m0-status.md), [M2 verification](docs/m2-verification.md) and [M3 verification](docs/m3-verification.md). The [first OCR slice is designed](docs/ocr-plan.md); OCR, translation and mobile remain unimplemented.
 
 ## Build and Run
 
@@ -74,7 +74,7 @@ After confirming that the intended chiaki window currently shows game content, u
 .\build\release\regions_debug.exe --pid 12345
 ```
 
-This mode does not send game input or save images/settings. Region selections last only for the current run. A live trial produced detector events; visual validation of the new live cards remains pending. Sparse stdout diagnostics contain phase/count data and observed frame sequence progress at most once per five seconds; redirected diagnostics belong in ignored `logs/`.
+This mode does not send game input or save images/settings. Region selections last only for the current run. A live trial produced detector events; the user confirms live cards update and tentatively reports a successful last-stable transition. This is preliminary behavior evidence, not measured detection accuracy. Sparse stdout diagnostics contain phase/count data and observed frame sequence progress at most once per five seconds; redirected diagnostics belong in ignored `logs/`.
 
 Default detection observes at most every 100 ms and requires at least three similar observations spanning 250 ms. Full-resolution RGB comparison tolerates small noise; moving backgrounds may never stabilize, and brief or subthreshold subtitle changes may be missed. These defaults have no measured OCR accuracy guarantee.
 
@@ -124,6 +124,7 @@ Use `-Once` for a snapshot. A script-free alternative is `Get-Content .\logs\age
 - [Task 2 verification](docs/task-2-verification.md)
 - [Windows capture decision](docs/adr/0003-windows-capture-c-abi-bridge.md), [platform-boundary learning notes](docs/learning/native-platform-boundary.md) and [third-party notices](THIRD_PARTY_NOTICES.md)
 - [Region pipeline decision](docs/adr/0004-regions-and-change-detection.md) and [M3 verification](docs/m3-verification.md)
+- [Proposed local OCR decision](docs/adr/0005-local-ocr-orchestration.md), [implementation plan](docs/ocr-plan.md) and [provider feasibility research](docs/ocr-feasibility.md)
 
 Keep secrets and local Chiaki configuration outside the repository. No source from chiaki-ng is vendored; preserve upstream notices and applicable source obligations if a future fork is distributed. Local checkpoint commits were authorized after bootstrap. No push or dependency installation was performed. Private machine/game details belong in ignored `.env`; all captured media and `docs/private/` are excluded from Git. Review Markdown before staging; `.env` is private handoff data, not an application configuration loader.
 

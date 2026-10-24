@@ -1,6 +1,6 @@
 # Session Handoff
 
-Checkpoint: 2026-10-24, M3 `0284e21`, clarity `306d1f6`, preview split `8db6760`. User confirms live ROI updates and tentatively reports the controlled last-stable transition worked. Record preliminary live success, not measured accuracy/performance. Replace stale state without transcripts or secrets.
+Checkpoint: 2026-10-24. Live-region evidence recorded in `6ee84c6`; the next OCR slice now has a proposed design. Read this handoff first and replace stale state rather than append transcripts. Never record secrets.
 
 ## Accepted Direction
 
@@ -8,25 +8,22 @@ Windows-first Turkish PS5 translation; mobile later. Preserve TV/controller game
 
 ## Completed and Verified
 
-- M0: user-reported 30+ minutes of TV gameplay, controller restart and secondary-account streaming passed; input isolation is not universally guaranteed. [Evidence](m0-status.md).
-- M1/M2: portable C++20 core and private C17 WGC bridge. Live menu trial: 245 frames/5.01 seconds, valid 1920x1080 PNG; not decoded FPS or translation latency. [Results](m2-verification.md).
-- M3: calibration, three regions, owned crops, bounded stabilization, Turkish steps/buttons and empty-selection guards. Separate live/last-stable cards now fix stale-preview confusion. Debug/Release-candidate CTest 17/17 each; UI tests 40 observations/3 events. Standard Release rebuilt. Capture-OFF previously 3/3, not rerun for UI-only changes. Reviews found no actionable bug. [Verification](m3-verification.md).
+- M0: user-reported 30+ minutes, controller restart and secondary-account streaming passed; isolation is not universally guaranteed. [Evidence](m0-status.md).
+- M1/M2: portable C++20 core/private C17 WGC bridge. Live trial: 245 frames/5.01 seconds and valid 1920x1080 PNG; not decoded FPS or translation latency. [Results](m2-verification.md).
+- M3: calibration, three regions, owned crops, stabilization, Turkish controls and independent live/last-stable cards. Debug/Release-candidate CTest 17/17 each; UI tests 40 observations/3 events. Capture-OFF previously 3/3. Reviews found no actionable bug. User confirms live updates and tentatively reports the stable transition worked; accuracy/performance remain unmeasured. [Verification](m3-verification.md).
+- OCR design: Astra proposed offline Tesseract CLI, one worker, latest pending input per region, stale-result rejection and a separate 20 MiB grayscale budget. Release all pipeline crop references before the next processing call to avoid three-region admission starvation. [ADR 0005](adr/0005-local-ocr-orchestration.md), [plan](ocr-plan.md).
 
-## Next Task and Limits
+## Exact Next Step
 
-User confirmed **Canlı** updates and, after the stationary-menu/text transition check, tentatively answered that it appeared to work. Diagnostics independently showed increasing frame sequences, three selected regions and 17 cumulative stable events. Basic live behavior has preliminary user support; no repeated accuracy/latency benchmark or new long-run controller check was performed. Do not request the same setup/screenshots again. Computer Use runtime is missing; use safe ignored `logs/m3-live-ui-*.log`. Check processes before relaunching.
+Present the design for approval, then explicitly route Sol implementation of portable OCR contracts/scheduler and deterministic fake-provider tests. No engine is needed for that first step. Real-engine integration additionally needs an approved, versioned local Windows executable/DLL bundle and English model, with provenance/hashes. No dependency installation was authorized or performed. [Research](ocr-feasibility.md) documents missing prerequisites: Tesseract not found in checked locations; Windows OCR factory activation alone does not establish supported usable OCR.
 
-Next proposed task: Astra's narrow OCR-provider/orchestration design, then Sol implementation in separately approved scope. OCR, text deduplication, translation and mobile remain unimplemented. UI flow: content rectangle, **Oyun alanını onayla**, 1-3 regions, **Seçilen bölgelerle başlat**; `R` replaces regions, `C` recalibrates, Escape exits.
+OCR, text deduplication, translation and mobile remain unimplemented. This checkpoint changes documents only; application tests were not rerun. Do not claim OCR accuracy or latency.
 
-Game/machine details are private in ignored `.env`; never print them. Codec, numeric stream settings, HDR and actual GPU remain unknown. Do not repeat account setup or request validated PNGs.
+## Session Rules and Limits
 
-Capture needs interactive context; no hard GPU-call deadline. Thresholds can miss brief text; animation can prevent stabilization. Source session/dimension changes require recalibration.
+Communicate in Turkish; engineering files in English. OCR architect/explorer explicitly routed to Astra/Sol; runtime identities were not independently exposed. Public handoff summaries: `tools/watch-agents.ps1`. [Agent guide](agent-workflow.md).
 
-## Session Rules
+Build/test: `cmake --preset debug`, `cmake --build --preset debug`, `ctest --preset debug` (also `release`). Demo: `.\build\release\regions_debug.exe --demo`.
 
-Turkish communication; English engineering files. M3 used explicit Astra/Sol routing; runtime identities were not independently exposed. [Agent guide](agent-workflow.md).
-
-Build/test: `cmake --preset debug`, `cmake --build --preset debug`, `ctest --preset debug` (also `release`). Demo: `.\build\release\regions_debug.exe --demo`. Activity: `tools/watch-agents.ps1`.
-
-No push, install, input injection, image export or account/upstream change. Keep captures/logs/private context ignored. Leave the tool open; preserve the tentative user-evidence label.
+Leave the existing debug tool open; check processes before relaunching. Computer Use runtime is unavailable. Do not repeat validated account setup/screenshots. Game/machine details remain in ignored `.env`; never print it. No push, install, game input, capture export or account/upstream change. Keep logs/media ignored. Moving backgrounds can prevent stabilization; source session/dimension changes require recalibration. Codec/numeric stream settings remain unverified.
 
