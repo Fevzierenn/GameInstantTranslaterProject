@@ -18,24 +18,31 @@
 #include <vector>
 
 namespace {
+LRESULT CALLBACK action_procedure(HWND, UINT, WPARAM, LPARAM) noexcept;
+constexpr int primary_action_id = 1001;
 using namespace companion;
 struct Rect { double x, y, w, h; };
 enum class Mode { content, regions, running };
-struct Thumbnail { int width=0, height=0; std::vector<std::byte> pixels; };
+struct Thumbnail { bool stable=false; int width=0, height=0; std::vector<std::byte> pixels; };
 // All source, pipeline, frame and window operations belong to the message-loop thread.
 struct App {
-    HWND window=nullptr;
+    HWND window=nullptr, primary_action=nullptr;
+    WNDPROC original_action_procedure=nullptr;
     std::unique_ptr<companion::windows::WindowCaptureSource> source;
     RegionPipeline pipeline;
     FramePtr preview, frozen;
     RegionConfiguration config{};
     Mode mode=Mode::content;
     bool demo=false, dragging=false;
-    const char* fatal_error = nullptr;
+    const wchar_t* fatal_error = nullptr;
     POINT start{}, finish{};
     std::uint64_t sequence=0, observations=0, events=0;
     double processing_us=0;
-    std::string message="Waiting for first frame";
+    std::wstring message=L"\u0130lk g\u00f6r\u00fcnt\u00fc bekleniyor";
+    bool selection_preview=false, diagnostic_started=false;
+    Mode diagnostic_mode=Mode::content;
+    std::size_t diagnostic_regions=0;
+    std::uint64_t run_events=0;
     std::vector<Thumbnail> thumbnails{3};
     std::uint64_t observed_session=0;
     std::size_t observed_width=0, observed_height=0;
@@ -47,10 +54,10 @@ struct App {
     Rect viewport() const {
         RECT client{}; GetClientRect(window,&client);
         const auto& frame=displayed(); if(!frame) return {0,0,0,0};
-        const double w=std::max(1L,client.right-24), h=std::max(1L,client.bottom-265);
+        const double w=std::max(1L,client.right-24), h=std::max(1L,client.bottom-385);
         const auto& m=frame->metadata();
         const double scale=std::min(w/static_cast<double>(m.width),h/static_cast<double>(m.height));
-        return {12+(w-m.width*scale)/2,88+(h-m.height*scale)/2,m.width*scale,m.height*scale};
+        return {12+(w-m.width*scale)/2,208+(h-m.height*scale)/2,m.width*scale,m.height*scale};
     }
     Rect content_display() const {
         const auto v = viewport();
@@ -76,37 +83,91 @@ struct App {
         dragging=false; ReleaseCapture(); finish=p;
         const auto r=selectable();
         // Reject outside endpoints consistently; never extrapolate into chrome or bars.
-        if(!inside(p,r)) { message="Drag rejected: endpoint outside selection bounds"; return; }
+        if(!inside(p,r)) { message=L"Se\u00e7im kabul edilmedi: oyun alan\u0131n\u0131n i\u00e7inde b\u0131rak\u0131n"; return; }
         const double x=std::min(start.x,p.x), y=std::min(start.y,p.y);
         const double w=std::abs(start.x-p.x), h=std::abs(start.y-p.y);
-        if(w<2 || h<2) { message="Drag rejected: rectangle too small"; return; }
+        if(w<2 || h<2) { message=L"Se\u00e7im \u00e7ok k\u00fc\u00e7\u00fck; daha b\u00fcy\u00fck bir dikd\u00f6rtgen \u00e7izin"; return; }
         NormalizedRegion n{(x-r.x)/r.w,(y-r.y)/r.h,w/r.w,h/r.h};
-        if(mode==Mode::content) { config.content=n; message="Content selected; Enter accepts"; }
-        else if(config.regions.size()<3) { config.regions.push_back(n); message="Region selected; Enter runs (maximum three)"; }
-        else message="Maximum three regions; Backspace removes last";
+        if(mode==Mode::content) { config.content=n; message=L"Oyun alan\u0131 se\u00e7ildi. Devam etmek i\u00e7in a\u015fa\u011f\u0131daki d\u00fc\u011fmeye t\u0131klay\u0131n"; }
+        else if(config.regions.size()<3) { config.regions.push_back(n); message=L"Altyaz\u0131 b\u00f6lgesi se\u00e7ildi. Ba\u015flat d\u00fc\u011fmesine t\u0131klay\u0131n veya ba\u015fka b\u00f6lge se\u00e7in"; }
+        else message=L"En fazla 3 b\u00f6lge se\u00e7ilebilir. Backspace son b\u00f6lgeyi siler";
+        refresh_selection_preview();
+        sync_action();
         InvalidateRect(window,nullptr,FALSE);
     }
-    void clear_outputs() { for(auto& t:thumbnails) t={}; }
+    void clear_outputs() { for(auto& t:thumbnails) t={}; selection_preview=false; }
+    bool action_ready() const {
+        return !fatal_error && frozen && ((mode==Mode::content && config.content.width>0 && config.content.height>0)
+            || (mode==Mode::regions && !config.regions.empty()));
+    }
+    void sync_action() {
+        if (!diagnostic_started || mode!=diagnostic_mode || config.regions.size()!=diagnostic_regions) {
+            std::cout << "phase=" << (mode==Mode::content?"content":mode==Mode::regions?"regions":"running")
+                << " selected_regions=" << config.regions.size() << std::endl;
+            diagnostic_started=true; diagnostic_mode=mode; diagnostic_regions=config.regions.size();
+        }
+        if (!primary_action) return;
+        SetWindowTextW(primary_action, mode==Mode::content ? L"Oyun alan\u0131n\u0131 onayla >" :
+            mode==Mode::regions ? L"Se\u00e7ilen b\u00f6lgelerle ba\u015flat >" : L"\u0130zleme \u00e7al\u0131\u015f\u0131yor");
+        EnableWindow(primary_action, action_ready());
+    }
+    void primary() {
+        if (!action_ready()) return;
+        key(VK_RETURN);
+        SetFocus(window);
+    }
+    static Thumbnail thumbnail(const Frame& frame) {
+        Thumbnail t;
+        const auto& m=frame.metadata();
+        const double scale=std::min(1.0,std::min(280.0/m.width,110.0/m.height));
+        t.width=std::max(1,static_cast<int>(m.width*scale));
+        t.height=std::max(1,static_cast<int>(m.height*scale));
+        t.pixels.resize(static_cast<std::size_t>(t.width*t.height*4));
+        for(int y=0;y<t.height;++y) for(int x=0;x<t.width;++x) {
+            const auto sy=static_cast<std::size_t>(y)*m.height/t.height;
+            const auto sx=static_cast<std::size_t>(x)*m.width/t.width;
+            std::copy_n(frame.pixels().data()+sy*m.stride+sx*4,4,t.pixels.data()+(y*t.width+x)*4);
+        }
+        return t;
+    }
+    void refresh_selection_preview() {
+        clear_outputs();
+        if (!frozen || config.regions.empty()) return;
+        const auto& m=frozen->metadata();
+        Regions content;
+        content.set(std::span<const NormalizedRegion>(&config.content,1));
+        const auto content_crop=crop_frame(*frozen,content.map(m.width,m.height).front());
+        Regions regions;
+        regions.set(config.regions);
+        const auto bounds=regions.map(content_crop->metadata().width,content_crop->metadata().height);
+        for(std::size_t i=0;i<bounds.size();++i) thumbnails[i]=thumbnail(*crop_frame(*content_crop,bounds[i]));
+        selection_preview=true;
+    }
     void edit(bool content) {
         if(!preview) return;
         pipeline.reset(); clear_outputs(); frozen=preview; dragging=false; ReleaseCapture();
         mode=content?Mode::content:Mode::regions;
         if(content) config.content={0,0,0,0};
-        config.regions.clear(); message=content?"Drag video content, then Enter":"Drag up to three regions, then Enter";
+        config.regions.clear(); message=content?L"Fareyle oyun g\u00f6r\u00fcnt\u00fcs\u00fcn\u00fc \u00e7evreleyen bir dikd\u00f6rtgen \u00e7izin":L"Fareyle altyaz\u0131n\u0131n bulundu\u011fu alan\u0131 se\u00e7in (en fazla 3 b\u00f6lge)";
+        sync_action();
     }
     void key(WPARAM key) {
         if(key==VK_ESCAPE) { DestroyWindow(window); return; }
         if(key=='C') edit(true);
         if(key=='R' && config.content.width>0) edit(false);
-        if(key==VK_BACK && mode==Mode::regions && !config.regions.empty()) config.regions.pop_back();
+        if(key==VK_BACK && mode==Mode::regions && !config.regions.empty()) { config.regions.pop_back(); refresh_selection_preview(); message=L"Son b\u00f6lge silindi; yeni bir b\u00f6lge se\u00e7ebilirsiniz"; }
         if(key==VK_RETURN && frozen) {
-            if(mode==Mode::content && config.content.width>0) { mode=Mode::regions; message="Drag up to three regions, then Enter"; }
+            if(mode==Mode::content && config.content.width>0) { mode=Mode::regions; message=L"Fareyle altyaz\u0131n\u0131n bulundu\u011fu alan\u0131 se\u00e7in; ard\u0131ndan Ba\u015flat d\u00fc\u011fmesine t\u0131klay\u0131n"; }
+            else if(mode==Mode::regions && config.regions.empty()) {
+                message=L"\u00d6nce altyaz\u0131n\u0131n bulundu\u011fu alan\u0131 se\u00e7in";
+            }
             else if(mode==Mode::regions) {
                 const auto& m=frozen->metadata(); config.session_id=m.session_id; config.frame_width=m.width; config.frame_height=m.height;
-                pipeline.configure(config); frozen.reset(); mode=Mode::running;
-                message=config.regions.empty()?"Idle: zero regions selected":"Running: waiting for stable observations";
+                pipeline.configure(config); run_events=0; frozen.reset(); mode=Mode::running;
+                message=L"\u0130zleme ba\u015flad\u0131. Hen\u00fcz kararl\u0131 de\u011fi\u015fim yok; se\u00e7imin \u00f6nizlemesi a\u015fa\u011f\u0131da";
             }
         }
+        sync_action();
         InvalidateRect(window,nullptr,FALSE);
     }
     FramePtr demo_frame(std::size_t width=960,std::size_t height=600,std::uint64_t session=1) {
@@ -124,33 +185,33 @@ struct App {
     }
     void accept(FramePtr frame) {
         const auto& m=frame->metadata(); ++observations;
+        if (observations==1) std::cout << "first_frame_observed" << std::endl;
         const bool changed=observed_session && (observed_session!=m.session_id || observed_width!=m.width || observed_height!=m.height);
         observed_session=m.session_id; observed_width=m.width; observed_height=m.height;
-        if(changed) { pipeline.reset(); frozen.reset(); config={}; clear_outputs(); mode=Mode::content; dragging=false; ReleaseCapture(); message="Source geometry/session changed: recalibrate"; }
+        if(changed) { pipeline.reset(); frozen.reset(); config={}; clear_outputs(); mode=Mode::content; dragging=false; ReleaseCapture(); message=L"Kaynak boyutu veya oturumu de\u011fi\u015fti; oyun alan\u0131n\u0131 yeniden se\u00e7in"; }
         // While editing, retain one immutable frozen frame and promptly discard incoming frames.
         if(frozen) return;
         preview=std::move(frame);
-        if(mode!=Mode::running) { frozen=preview; message=changed?"Source changed: drag content again":"Drag video content, then Enter"; return; }
+        if(mode!=Mode::running) { frozen=preview; message=changed?L"Kaynak de\u011fi\u015fti; oyun alan\u0131n\u0131 yeniden \u00e7izin":L"Fareyle oyun g\u00f6r\u00fcnt\u00fcs\u00fcn\u00fc \u00e7evreleyen bir dikd\u00f6rtgen \u00e7izin"; sync_action(); return; }
         const auto before=std::chrono::steady_clock::now();
         // The batch dies before the next process call. Only bounded display thumbnails persist.
         const auto updates=pipeline.process(*preview);
         processing_us=std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-before).count();
         for(const auto& u:updates) {
-            ++events; auto& t=thumbnails.at(u.region_index); const auto& cm=u.crop->metadata();
-            const double scale=std::min(1.0, std::min(280.0/cm.width,110.0/cm.height));
-            t.width=std::max(1,static_cast<int>(cm.width*scale)); t.height=std::max(1,static_cast<int>(cm.height*scale)); t.pixels.resize(static_cast<std::size_t>(t.width*t.height*4));
-            for(int y=0;y<t.height;++y) for(int x=0;x<t.width;++x) {
-                const auto sy=static_cast<std::size_t>(y)*cm.height/t.height, sx=static_cast<std::size_t>(x)*cm.width/t.width;
-                std::copy_n(u.crop->pixels().data()+sy*cm.stride+sx*4,4,t.pixels.data()+(y*t.width+x)*4);
-            }
-            message="Stable region="+std::to_string(u.region_index)+" generation="+std::to_string(u.generation);
+            ++events; ++run_events;
+            auto& output=thumbnails.at(u.region_index);
+            output=thumbnail(*u.crop);
+            output.stable=true;
+            selection_preview=std::any_of(thumbnails.begin(),thumbnails.end(),[](const Thumbnail& t){ return !t.pixels.empty() && !t.stable; });
+            message=L"Kararl\u0131 g\u00f6r\u00fcnt\u00fc de\u011fi\u015fimi alg\u0131land\u0131: b\u00f6lge "+std::to_wstring(u.region_index+1)+L". Bu bir OCR veya \u00e7eviri sonucu de\u011fildir";
         }
+        if (!updates.empty()) std::cout << "new_stable_events=" << updates.size() << " stable_events=" << events << std::endl;
     }
     void tick() {
         if(demo) accept(demo_frame());
         else if(source) {
             if(auto frame=source->take_latest()) accept(std::move(frame));
-            if(source->state()!=SourceState::running) { pipeline.reset(); clear_outputs(); frozen.reset(); preview.reset(); config={}; mode=Mode::content; const auto error = source->error_info(); message="Capture stopped: category="+std::to_string(static_cast<int>(error.category))+" native="+std::to_string(error.native_code)+" stage="+std::to_string(error.native_stage); KillTimer(window,1); }
+            if(source->state()!=SourceState::running) { pipeline.reset(); clear_outputs(); frozen.reset(); preview.reset(); config={}; mode=Mode::content; const auto error = source->error_info(); message=L"G\u00f6r\u00fcnt\u00fc alma durdu: kategori="+std::to_wstring(static_cast<int>(error.category))+L" kod="+std::to_wstring(error.native_code)+L" a\u015fama="+std::to_wstring(error.native_stage); sync_action(); KillTimer(window,1); }
         }
         InvalidateRect(window,nullptr,FALSE);
     }
@@ -166,11 +227,22 @@ struct App {
         PAINTSTRUCT ps{}; HDC dc=BeginPaint(window,&ps);
         struct PaintEnd { HWND window; PAINTSTRUCT* paint; ~PaintEnd() { EndPaint(window,paint); } } paint_end{window,&ps};
         RECT client{};GetClientRect(window,&client); FillRect(dc,&client,static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH))); SetTextColor(dc,RGB(240,240,240));SetBkMode(dc,TRANSPARENT);
-        auto text=[&](int x,int y,const std::string& s){TextOutA(dc,x,y,s.c_str(),static_cast<int>(s.size()));};
-        text(12,10,demo?"SYNTHETIC DEMO - no game capture":"Explicit chiaki window capture - debug only");
-        text(12,30,"Drag / Enter: content > regions > run | C: recalibrate | R: replace regions | Backspace | Esc");
-        text(12,50,fatal_error ? fatal_error : message);
-        text(12,68,"Observations="+std::to_string(observations)+" stable events="+std::to_string(events)+" last process us="+std::to_string(static_cast<unsigned long long>(processing_us)));
+        auto text=[&](int x,int y,const std::wstring& s,int height=20){ RECT bounds{x,y,client.right-12,y+height}; DrawTextW(dc,s.c_str(),static_cast<int>(s.size()),&bounds,DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX); };
+        text(12,8,demo?L"YAPAY DEMO - oyun g\u00f6r\u00fcnt\u00fcs\u00fc al\u0131nm\u0131yor":L"Oyun penceresi g\u00f6r\u00fcnt\u00fcs\u00fc - b\u00f6lge se\u00e7imi denemesi");
+        const auto title=mode==Mode::content ? L"ADIM 1 / 3: Oyun alan\u0131n\u0131 se\u00e7in" :
+            mode==Mode::regions ? L"ADIM 2 / 3: Altyaz\u0131 b\u00f6lgelerini se\u00e7in" : L"ADIM 3 / 3: B\u00f6lgeler izleniyor";
+        HFONT banner=CreateFontW(26,0,0,0,FW_BOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,DEFAULT_QUALITY,DEFAULT_PITCH,L"Segoe UI");
+        const auto old_font=SelectObject(dc,banner);
+        text(12,30,title,32);
+        SelectObject(dc,old_font); DeleteObject(banner);
+        text(12,65,mode==Mode::content ? L"1. Fareyi bas\u0131l\u0131 tutup oyun g\u00f6r\u00fcnt\u00fcs\u00fcn\u00fcn \u00e7evresini \u00e7izin.  2. Oyun alan\u0131n\u0131 onayla d\u00fc\u011fmesine t\u0131klay\u0131n." :
+            mode==Mode::regions ? L"1. Oyun i\u00e7inde altyaz\u0131 alan\u0131n\u0131 \u00e7izin (en fazla 3).  2. Se\u00e7ilen b\u00f6lgelerle ba\u015flat d\u00fc\u011fmesine t\u0131klay\u0131n." :
+            run_events ? L"A\u015fa\u011f\u0131da son kararl\u0131 g\u00f6r\u00fcnt\u00fc de\u011fi\u015fimlerinin k\u0131rp\u0131mlar\u0131 g\u00f6sterilir." :
+            L"\u0130zleme \u00e7al\u0131\u015f\u0131yor; hen\u00fcz kararl\u0131 de\u011fi\u015fim alg\u0131lanmad\u0131. Sabit kalan g\u00f6r\u00fcnt\u00fc yeni olay \u00fcretmez.");
+        text(12,87,L"Se\u00e7ilen altyaz\u0131 b\u00f6lgesi: "+std::to_wstring(config.regions.size())+L" / 3    |    OCR ve \u00e7eviri hen\u00fcz uygulanmad\u0131.");
+        text(12,109,fatal_error ? fatal_error : message);
+        text(12,166,L"Enter: devam  |  C: oyun alan\u0131n\u0131 yeniden se\u00e7  |  R: b\u00f6lgeleri yenile  |  Backspace: son b\u00f6lgeyi sil  |  Esc: \u00e7\u0131k");
+        text(12,186,L"G\u00f6r\u00fcnt\u00fc="+std::to_wstring(observations)+L"  Kararl\u0131 de\u011fi\u015fim="+std::to_wstring(events)+L"  Son i\u015flem (\u00b5s)="+std::to_wstring(static_cast<unsigned long long>(processing_us)));
         if(displayed()) {
             const auto& m=displayed()->metadata(); const auto v=viewport();
             // Frame rows may be padded; GDI expects tightly packed rows at this width.
@@ -179,7 +251,7 @@ struct App {
             if(config.content.width>0) { const auto c = content_display();outline(dc,c,RGB(50,255,70)); for(const auto& n:config.regions) outline(dc,{c.x+n.x*c.w,c.y+n.y*c.h,n.width*c.w,n.height*c.h},RGB(255,210,40)); }
             if(dragging) outline(dc,{static_cast<double>(std::min(start.x,finish.x)),static_cast<double>(std::min(start.y,finish.y)),static_cast<double>(std::abs(start.x-finish.x)),static_cast<double>(std::abs(start.y-finish.y))},RGB(255,255,255));
         }
-        for(std::size_t i=0;i<thumbnails.size();++i) { const auto& t=thumbnails[i]; int x=12+static_cast<int>(i)*300; text(x,client.bottom-155,"Stable crop "+std::to_string(i));if(!t.pixels.empty())bitmap(dc,{static_cast<double>(x),static_cast<double>(client.bottom-132),static_cast<double>(t.width),static_cast<double>(t.height)},t.pixels.data(),t.width,t.height); }
+        for(std::size_t i=0;i<thumbnails.size();++i) { const auto& t=thumbnails[i]; const int slot=std::max(1L,(client.right-24)/3); int x=12+static_cast<int>(i)*slot; text(x,client.bottom-155,(t.stable?L"Kararl\u0131 de\u011fi\u015fim ":L"Se\u00e7im \u00f6nizlemesi ")+std::to_wstring(i+1)); if(!t.pixels.empty()) { const double scale=std::min(1.0,static_cast<double>(std::max(1,slot-12))/t.width); bitmap(dc,{static_cast<double>(x),static_cast<double>(client.bottom-132),t.width*scale,t.height*scale},t.pixels.data(),t.width,t.height); } }
 
     }
 };
@@ -193,6 +265,16 @@ LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM w, LPARAM l) noexce
     try {
         if (app) {
             switch (message) {
+            case WM_CREATE:
+                app->primary_action=CreateWindowW(L"BUTTON",L"Oyun alan\u0131n\u0131 onayla >",WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_DEFPUSHBUTTON,
+                    12,132,330,30,window,reinterpret_cast<HMENU>(static_cast<INT_PTR>(primary_action_id)),GetModuleHandleW(nullptr),nullptr);
+                if (!app->primary_action) return -1;
+                app->original_action_procedure=reinterpret_cast<WNDPROC>(SetWindowLongPtrW(app->primary_action,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(action_procedure)));
+                app->sync_action();
+                return 0;
+            case WM_COMMAND:
+                if (LOWORD(w)==primary_action_id && HIWORD(w)==BN_CLICKED && reinterpret_cast<HWND>(l)==app->primary_action) app->primary();
+                return 0;
             case WM_PAINT:
                 app->paint();
                 return 0;
@@ -200,9 +282,11 @@ LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM w, LPARAM l) noexce
                 app->tick();
                 return 0;
             case WM_KEYDOWN:
-                app->key(w);
+                if (w==VK_TAB && app->action_ready()) SetFocus(app->primary_action);
+                else app->key(w);
                 return 0;
             case WM_LBUTTONDOWN:
+                SetFocus(window);
                 app->begin_drag({GET_X_LPARAM(l), GET_Y_LPARAM(l)});
                 return 0;
             case WM_MOUSEMOVE:
@@ -217,6 +301,7 @@ LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM w, LPARAM l) noexce
             case WM_SIZE:
                 app->dragging = false;
                 ReleaseCapture();
+                if (app->primary_action) MoveWindow(app->primary_action,12,132,std::max(1, std::min(330,GET_X_LPARAM(l)-24)),30,TRUE);
                 InvalidateRect(window, nullptr, FALSE);
                 return 0;
             case WM_DESTROY:
@@ -234,11 +319,23 @@ LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM w, LPARAM l) noexce
             app->clear_outputs();
             app->dragging = false;
             ReleaseCapture();
-            app->fatal_error = "UI error: processing stopped; Esc exits";
+            app->fatal_error = L"Aray\u00fcz hatas\u0131: i\u015flem durduruldu. Esc ile \u00e7\u0131k\u0131n";
+            app->sync_action();
             InvalidateRect(window, nullptr, FALSE);
         }
     }
     return DefWindowProcW(window, message, w, l);
+}
+// A focused native button routes keyboard shortcuts through the owner, too.
+LRESULT CALLBACK action_procedure(HWND button, UINT message, WPARAM w, LPARAM l) noexcept {
+    auto* app=reinterpret_cast<App*>(GetWindowLongPtrW(GetParent(button),GWLP_USERDATA));
+    if (app && message==WM_KEYDOWN && (w==VK_RETURN || w==VK_TAB || w==VK_ESCAPE || w=='C' || w=='R' || w==VK_BACK)) {
+        if (w==VK_RETURN) SendMessageW(app->window,WM_COMMAND,MAKEWPARAM(primary_action_id,BN_CLICKED),reinterpret_cast<LPARAM>(button));
+        else if (w==VK_TAB) SetFocus(app->window);
+        else SendMessageW(app->window,WM_KEYDOWN,w,l);
+        return 0;
+    }
+    return app && app->original_action_procedure ? CallWindowProcW(app->original_action_procedure,button,message,w,l) : DefWindowProcW(button,message,w,l);
 }
 struct Target { DWORD pid; HWND window=nullptr;unsigned count=0; HWND requested=nullptr;bool matched=false; };
 BOOL CALLBACK enumerate(HWND window,LPARAM value) { auto& t=*reinterpret_cast<Target*>(value); DWORD pid=0;GetWindowThreadProcessId(window,&pid);if(pid==t.pid && IsWindowVisible(window)){t.window=window;++t.count;if(window==t.requested)t.matched=true;}return TRUE; }
@@ -250,25 +347,53 @@ HWND verify_target(DWORD pid,std::uintptr_t selected) {
 struct Runtime { HRESULT result=E_FAIL; ~Runtime(){if(SUCCEEDED(result))RoUninitialize();} };
 void require(bool ok,const char* description) { if(!ok)throw std::runtime_error(description); }
 void self_test(App& a) {
-    a.accept(a.demo_frame());
+    auto key=[&](WPARAM value){SendMessageW(a.window,WM_KEYDOWN,value,0);};
+    auto click=[&](){SendMessageW(a.window,WM_COMMAND,MAKEWPARAM(primary_action_id,BN_CLICKED),reinterpret_cast<LPARAM>(a.primary_action));};
     auto drag=[&](POINT first,POINT last){SendMessageW(a.window,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(first.x,first.y));SendMessageW(a.window,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(last.x,last.y));SendMessageW(a.window,WM_LBUTTONUP,0,MAKELPARAM(last.x,last.y));};
     auto select=[&](){const auto r=a.selectable();drag({static_cast<LONG>(r.x+r.w*.8),static_cast<LONG>(r.y+r.h*.8)},{static_cast<LONG>(r.x+r.w*.2),static_cast<LONG>(r.y+r.h*.2)});};
-    select();require(a.config.content.width>.59 && a.config.content.width<.61,"Backward content drag failed");a.key(VK_RETURN);
+    require(!IsWindowEnabled(a.primary_action),"Action enabled before first frame");
+    click(); require(a.mode==Mode::content,"Empty action changed phase");
+    a.accept(a.demo_frame());
+    require(!IsWindowEnabled(a.primary_action),"Action enabled without content");
+    select();require(a.config.content.width>.59 && a.config.content.width<.61,"Backward content drag failed");
+    require(IsWindowEnabled(a.primary_action),"Content action not enabled");
+    SetFocus(a.primary_action);
+    SendMessageW(a.primary_action,WM_KEYDOWN,VK_RETURN,0);
+    require(a.mode==Mode::regions && GetFocus()==a.window,"Focused button Enter did not advance and restore focus");
+    require(!IsWindowEnabled(a.primary_action),"Action enabled for zero regions");
+    click(); require(a.mode==Mode::regions && !a.pipeline.configured(),"Disabled button started zero-region run");
     for(int i=0;i<4;++i) { select(); }
-    require(a.config.regions.size()==3,"Three region cap failed");a.key(VK_BACK);require(a.config.regions.size()==2,"Backspace failed");
+    require(a.config.regions.size()==3,"Three region cap failed");
+    require(a.selection_preview && !a.thumbnails[0].pixels.empty() && a.events==0,"Immediate selection preview missing or mislabelled");
+    key(VK_BACK);require(a.config.regions.size()==2,"Backspace failed");
     const auto r=a.selectable();drag({static_cast<LONG>(r.x+2),static_cast<LONG>(r.y+2)},{-10,-10});require(a.config.regions.size()==2,"Outside drag not rejected");
-    const auto original=a.config.content;SetWindowPos(a.window,nullptr,0,0,820,700,SWP_NOMOVE|SWP_NOZORDER);require(a.config.content.width==original.width,"Viewport resize invalidated calibration");select();require(a.config.regions.size()==3,"Resized viewport selection failed");a.key(VK_RETURN);require(a.pipeline.configured(),"Configuration failed");
+    const auto original=a.config.content;SetWindowPos(a.window,nullptr,0,0,820,700,SWP_NOMOVE|SWP_NOZORDER);require(a.config.content.width==original.width,"Viewport resize invalidated calibration");
+    select();require(a.config.regions.size()==3,"Resized viewport selection failed");
+    SetFocus(a.primary_action); click();
+    require(a.pipeline.configured() && a.mode==Mode::running && GetFocus()==a.window,"Button configuration/focus failed");
+    require(a.selection_preview && !IsWindowEnabled(a.primary_action),"Running should retain selection preview until stable result");
     for(int i=0;i<16;++i) { a.tick(); Sleep(30); }
     require(a.events == 3, "Expected one stable event per selected region");
-    require(std::all_of(a.thumbnails.begin(), a.thumbnails.end(), [](const Thumbnail& t) { return !t.pixels.empty(); }), "Stable crop previews missing");
+    require(!a.selection_preview && std::all_of(a.thumbnails.begin(), a.thumbnails.end(), [](const Thumbnail& t) { return !t.pixels.empty(); }), "Stable crop previews missing");
     const auto stable_events = a.events;
     for (int i = 0; i < 12; ++i) { a.tick(); Sleep(30); }
     require(a.events == stable_events, "Unchanged input emitted again");
-    a.key('R');require(a.frozen!=nullptr,"R did not freeze");a.accept(a.demo_frame(800,500));require(a.mode==Mode::content && a.config.regions.empty() && a.config.content.width==0 && !a.pipeline.configured(),"Geometry change during edit not invalidated");
-    select();a.key(VK_RETURN);select();a.key(VK_RETURN);a.accept(a.demo_frame(800,500,2));require(a.mode==Mode::content && !a.pipeline.configured(),"Session change not invalidated");
-    select(); a.key(VK_RETURN); a.key(VK_RETURN);
-    require(a.pipeline.configured() && a.config.regions.empty() && a.mode == Mode::running, "Zero-region idle configuration failed");
-    UpdateWindow(a.window);std::cout<<"Synthetic owned-window selection self-test passed; no WGC; observations="<<a.observations<<" stable_events="<<a.events<<'\n';
+    key('R');require(a.frozen!=nullptr,"R did not freeze");
+    select(); SetFocus(a.primary_action); SendMessageW(a.primary_action,WM_KEYDOWN,'C',0);
+    require(a.mode==Mode::content && a.config.content.width==0,"Focused button C did not recalibrate");
+    select(); key(VK_RETURN); select();
+    SetFocus(a.primary_action); SendMessageW(a.primary_action,WM_KEYDOWN,'R',0);
+    require(a.mode==Mode::regions && a.config.regions.empty(),"Focused button R did not clear regions");
+    select(); require(GetFocus()==a.window,"Preview drag did not restore parent keyboard focus");
+    a.accept(a.demo_frame(800,500));require(a.mode==Mode::content && a.config.regions.empty() && a.config.content.width==0 && !a.pipeline.configured(),"Geometry change during edit not invalidated");
+    select();key(VK_RETURN);select();key(VK_RETURN);a.accept(a.demo_frame(800,500,2));require(a.mode==Mode::content && !a.pipeline.configured(),"Session change not invalidated");
+    select(); key(VK_RETURN);
+    require(!IsWindowEnabled(a.primary_action),"Zero-region action should remain disabled");
+    click(); require(a.mode==Mode::regions,"Zero-region command bypassed guard");
+    key(VK_RETURN);
+    require(!a.pipeline.configured() && a.config.regions.empty() && a.mode == Mode::regions, "Enter skipped region selection");
+    key(VK_RETURN); require(a.mode==Mode::regions,"Repeated Enter skipped region selection");
+    UpdateWindow(a.window);std::cout<<"Synthetic owned-window selection self-test passed; no WGC; observations="<<a.observations<<" stable_events="<<a.events<<std::endl;
 }
 }
 int main(int argc,char** argv) {
@@ -279,7 +404,7 @@ int main(int argc,char** argv) {
         Runtime runtime;App app;app.demo=demo||self;
         if(!app.demo){const auto target=verify_target(pid,hwnd);runtime.result=RoInitialize(RO_INIT_MULTITHREADED);if(FAILED(runtime.result))throw std::runtime_error("WinRT initialization failed");app.source=std::make_unique<companion::windows::WindowCaptureSource>(reinterpret_cast<std::uintptr_t>(target),companion::windows::CaptureBounds{},pid);app.source->start();}
         WNDCLASSW wc{};wc.lpfnWndProc=procedure;wc.hInstance=GetModuleHandleW(nullptr);wc.lpszClassName=L"CompanionRegionsDebugM3";wc.hCursor=LoadCursorW(nullptr,MAKEINTRESOURCEW(32515));if(!RegisterClassW(&wc))throw std::runtime_error("Window class registration failed");
-        if(!CreateWindowW(wc.lpszClassName,L"M3 Regions Debug",WS_OVERLAPPEDWINDOW,CW_USEDEFAULT,CW_USEDEFAULT,1080,850,nullptr,nullptr,wc.hInstance,&app))throw std::runtime_error("Window creation failed");
+        if(!CreateWindowW(wc.lpszClassName,L"Oyun \u00c7eviri Yard\u0131mc\u0131s\u0131 - B\u00f6lge Se\u00e7imi",WS_OVERLAPPEDWINDOW,CW_USEDEFAULT,CW_USEDEFAULT,1080,850,nullptr,nullptr,wc.hInstance,&app))throw std::runtime_error("Window creation failed");
         ShowWindow(app.window,SW_SHOW);UpdateWindow(app.window);
         if(self){self_test(app);DestroyWindow(app.window);return 0;}
         if(!SetTimer(app.window,1,30,nullptr))throw std::runtime_error("Timer creation failed");
