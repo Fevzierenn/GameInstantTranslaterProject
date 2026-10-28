@@ -86,6 +86,21 @@ The explicit owned-window UI test uses generated data only:
 
 It is excluded from CTest and passed in Debug/Release. See [the M3 plan](docs/m3-plan.md) and [stabilization learning notes](docs/learning/region-stabilization.md).
 
+## Local OCR Integration Fixtures
+
+The portable OCR scheduler and optional Windows CLI provider are implemented. An isolated verified Tesseract 5.5.3 bundle and pinned English model passed generated line/block/blank fixtures; no game-screen OCR or UI text integration is claimed. Dependencies stay under ignored `build/ocr-dependencies/` and are absent from a fresh checkout. See [engine provenance and results](docs/ocr-engine-verification.md).
+
+```powershell
+cmake --preset release -DCOMPANION_BUILD_WINDOWS_OCR=ON
+cmake --build --preset release
+ctest --preset release
+$ocrExecutable = (Resolve-Path .\build\ocr-dependencies\tesseract-5.5.3\tesseract.exe).Path
+$ocrModels = (Resolve-Path .\build\ocr-dependencies\tesseract-5.5.3\tessdata).Path
+.\build\release\ocr_fixture_cli.exe --run --executable $ocrExecutable --tessdata $ocrModels
+```
+
+`--run` and explicit absolute paths are required; `--help` and ordinary CTest never launch the real engine. OCR defaults OFF in new CMake configurations and is independent of the capture option. The fixture harness renders only offscreen generated text, exports no images and prints safe status/count/duration fields. Provider invocation durations are not end-to-end translation latency.
+
 ## Layout and Contracts
 
 | Path | Responsibility |
@@ -97,6 +112,7 @@ It is excluded from CTest and passed in Debug/Release. See [the M3 plan](docs/m3
 | `apps/debug_cli/` | Mock lifecycle demonstration |
 | `apps/capture_cli/` | Explicit-target Windows capture and optional local PNG experiment |
 | `apps/regions_debug/` | Win32 frozen-preview selection, generated demo and stable-crop display |
+| `apps/ocr_fixture_cli/` | Opt-in offscreen English fixtures through the real OCR scheduler/provider |
 | `tests/` | Layout, ownership, region, cancellation, error and restart tests |
 | `.codex/agents/`, `tools/` | Agent roles, validation and selected public activity logging |
 | `docs/` | Architecture, ADRs, learning notes and verification records |
@@ -124,7 +140,7 @@ Use `-Once` for a snapshot. A script-free alternative is `Get-Content .\logs\age
 - [Task 2 verification](docs/task-2-verification.md)
 - [Windows capture decision](docs/adr/0003-windows-capture-c-abi-bridge.md), [platform-boundary learning notes](docs/learning/native-platform-boundary.md) and [third-party notices](THIRD_PARTY_NOTICES.md)
 - [Region pipeline decision](docs/adr/0004-regions-and-change-detection.md) and [M3 verification](docs/m3-verification.md)
-- [Proposed local OCR decision](docs/adr/0005-local-ocr-orchestration.md), [implementation plan](docs/ocr-plan.md) and [provider feasibility research](docs/ocr-feasibility.md)
+- [Local OCR decision](docs/adr/0005-local-ocr-orchestration.md), [implementation plan](docs/ocr-plan.md), [provider feasibility research](docs/ocr-feasibility.md) and [real-engine fixture results](docs/ocr-engine-verification.md)
 
-Keep secrets and local Chiaki configuration outside the repository. No source from chiaki-ng is vendored; preserve upstream notices and applicable source obligations if a future fork is distributed. Local checkpoint commits were authorized after bootstrap. No push or dependency installation was performed. Private machine/game details belong in ignored `.env`; all captured media and `docs/private/` are excluded from Git. Review Markdown before staging; `.env` is private handoff data, not an application configuration loader.
+Keep secrets and local Chiaki configuration outside the repository. No source from chiaki-ng is vendored; preserve upstream notices and applicable source obligations if a future fork is distributed. Local checkpoint commits were authorized; the user deferred push. OCR payloads were extracted locally without installer execution, system installation or PATH changes and are not redistributed by this repository. Private machine/game details belong in ignored `.env`; all captured media and `docs/private/` are excluded from Git. Review Markdown before staging; `.env` is private handoff data, not an application configuration loader.
 

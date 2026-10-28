@@ -36,4 +36,4 @@ Review found and resolved one production accounting race: grayscale storage must
 
 Historical M3 results are recorded separately in [M3 verification](m3-verification.md). The UI was not changed and its opt-in desktop self-test was not rerun for this slice.
 
-The later Windows process adapter and controlled process supervision tests are now verified separately in [step 2 results](ocr-process-verification.md). Real-engine fixture recognition, engine versions/model hashes, UI text display, live PS5 readability, brief-subtitle behavior, translation and latency remain unverified or unimplemented.
+The later Windows process adapter and controlled process supervision tests are verified separately in [step 2 results](ocr-process-verification.md); [step 3](ocr-engine-verification.md) records pinned engine/model provenance and actual generated-fixture recognition. UI text display, live PS5 readability, brief-subtitle behavior, translation and end-to-end latency remain unverified or unimplemented.

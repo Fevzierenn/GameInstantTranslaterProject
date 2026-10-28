@@ -1,6 +1,6 @@
 # ADR 0005 - Bounded Local OCR Behind a Portable Provider
 
-Status: portable orchestration and Windows CLI process adapter accepted and implemented on 2026-10-28 after separate user approvals; real-engine provisioning/validation and UI integration remain proposed. Original design: 2026-10-24. Architecture requested/routed to `gpt-6-astra`; runtime model identity is not independently attested by this document. Implementation, testing and independent review were explicitly routed to Sol; see [portable verification](../ocr-core-verification.md), [process design](../ocr-process-design.md) and [controlled-process verification](../ocr-process-verification.md).
+Status: portable orchestration, Windows CLI process adapter and isolated real-engine generated fixtures accepted and implemented on 2026-10-28 after user authorization; UI integration remains proposed. Original design: 2026-10-24. Architecture requested/routed to `gpt-6-astra`; runtime model identity is not independently attested by this document. Implementation, testing and independent review were explicitly routed to Sol; see [portable verification](../ocr-core-verification.md), [process design](../ocr-process-design.md), [controlled-process verification](../ocr-process-verification.md) and [real-engine results](../ocr-engine-verification.md).
 
 ## Context and Evidence
 
@@ -43,7 +43,7 @@ No Windows engine bundle/model is provisioned. Startup overhead may exceed usefu
 
 ## Validation
 
-No engine throughput, recognition accuracy or PS5 OCR evidence exists yet. [Implementation plan](../ocr-plan.md) defines fake-provider tests, real-engine fixture checks and separately authorized live checks. [Feasibility research](../ocr-feasibility.md) records dependency provenance and remaining questions. This ADR does not authorize implementation, dependency provisioning or publishing.
+Generated line/block/blank fixtures now passed exact normalized matching in Debug and Release with the pinned engine/model. Individual invocation observations are not a sustained throughput, general accuracy or PS5 OCR benchmark. [Implementation plan](../ocr-plan.md) defines completed synthetic/engine checks and later separately authorized UI/live checks. [Feasibility research](../ocr-feasibility.md) preserves dated observations; [the engine manifest](../ocr-engine-manifest.json) records actual supply provenance. This ADR alone does not authorize additional implementation, dependency replacement or publishing.
 
 ## Primary References
 

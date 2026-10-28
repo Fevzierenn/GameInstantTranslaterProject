@@ -49,7 +49,28 @@ if(WIN32 AND COMPANION_BUILD_WINDOWS_OCR)
     target_link_libraries(companion_windows_ocr PUBLIC companion_core PRIVATE bcrypt)
     target_compile_definitions(companion_windows_ocr PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
     companion_warnings(companion_windows_ocr)
+    add_executable(ocr_fixture_cli apps/ocr_fixture_cli/main.cpp)
+    target_link_libraries(ocr_fixture_cli PRIVATE companion_windows_ocr gdi32 shell32)
+    target_compile_definitions(ocr_fixture_cli PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+    companion_warnings(ocr_fixture_cli)
     if(BUILD_TESTING)
+        # Real-engine fixtures require explicit --run and local dependency paths;
+        # ordinary CTest only exercises help/parser rejection, without an engine.
+        add_test(NAME ocr_fixture_cli_help COMMAND ocr_fixture_cli --help)
+        add_test(NAME ocr_fixture_cli_requires_flags COMMAND ${CMAKE_COMMAND}
+            "-DCLI=$<TARGET_FILE:ocr_fixture_cli>"
+            "-DEXPECTED=Explicit --run, --executable and --tessdata are required"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/expect_cli_failure.cmake")
+        add_test(NAME ocr_fixture_cli_requires_run COMMAND ${CMAKE_COMMAND}
+            "-DCLI=$<TARGET_FILE:ocr_fixture_cli>"
+            "-DCLI_ARGS=--executable;C:/missing.exe;--tessdata;C:/missing"
+            "-DEXPECTED=Explicit --run, --executable and --tessdata are required"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/expect_cli_failure.cmake")
+        add_test(NAME ocr_fixture_cli_rejects_relative_paths COMMAND ${CMAKE_COMMAND}
+            "-DCLI=$<TARGET_FILE:ocr_fixture_cli>"
+            "-DCLI_ARGS=--run;--executable;relative.exe;--tessdata;relative"
+            "-DEXPECTED=Executable and tessdata paths must be absolute local paths"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/expect_cli_failure.cmake")
         add_executable(ocr_fake_child tests/ocr_fake_child.cpp)
         target_link_libraries(ocr_fake_child PRIVATE shell32)
         target_compile_features(ocr_fake_child PRIVATE cxx_std_20)

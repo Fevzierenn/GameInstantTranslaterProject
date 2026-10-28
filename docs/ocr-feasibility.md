@@ -2,6 +2,8 @@
 
 Research date: 2026-10-24. Design evidence only; no OCR implementation, installation, model download, private capture inspection or PS5 recognition trial. Research was explicitly routed to Sol; the tool runtime does not independently attest the serving model identity.
 
+2026-10-28 update: the historical missing-provider and supply observations below are superseded by [controlled adapter tests](ocr-process-verification.md) and [real-engine fixture evidence](ocr-engine-verification.md). The official 5.5.3 release now provides the inspected Windows asset; it was extracted locally and verified with a pinned English model. Preserve the earlier probes as dated evidence, not current prerequisites. No PS5 recognition or system installation has been performed.
+
 ## Decision support
 
 Use an opt-in external Tesseract CLI provider for the first implementation proposal. It preserves the unpackaged MinGW application and allows a supervised child-process deadline. No usable provider has yet been demonstrated on this machine. Windows.Media.Ocr remains a future packaged-app option; successful COM activation alone does not establish supported desktop deployment.
