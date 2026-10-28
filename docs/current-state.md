@@ -1,6 +1,6 @@
 # Session Handoff
 
-Checkpoint: 2026-10-28. First experimental subtitle-quality increment implemented and measured; [results](subtitle-quality-results.md). Earlier local checkpoints: `0cf9178` (OCR core/provider), `7261b08` (engine fixtures), `c8336a7` (UI), `66dfca8` (video baseline). This checkpoint includes the quality changes. Local commits authorized; push deferred, no remote configured. Read first; replace stale state, preserve evidence labels, never record secrets.
+Checkpoint: 2026-10-28. Bounded temporal subtitle presentation implemented and verified; [verification](temporal-presentation-verification.md). Earlier local checkpoints: `0cf9178` (OCR core/provider), `7261b08` (engine fixtures), `c8336a7` (UI), `66dfca8` (video baseline), `4a0d102` (experimental recognition quality). Current changes add presentation behavior; known recognition defects remain. Local commits authorized; push deferred, no remote configured. Read first; replace stale state, preserve evidence labels, never record secrets.
 
 ## Accepted Direction and Priority
 
@@ -27,7 +27,11 @@ Coordinator Debug/Release fullCTest34/34 each; capture-OFF9/9; capture-only19/19
 
 ## Exact Next Step
 
-Temporal presentation/consensus and annotated negatives/two-line/style comparisons before live/translation promotion. Consensus, partial-line retention and one-empty/two-empty policy are NOT implemented; current observations remain raw, experimental/unverified with historical empty/failure display behavior. Translation/mobile and confirmed translation-input contract are absent. Preserve frozen baselines/heldouts; do not tune per expected string or silently replace engines.
+The Sol-implemented temporal presentation increment is complete; [verification](temporal-presentation-verification.md), [contract](temporal-presentation-plan.md). Separate owner-thread SubtitlePresentation consumes accepted results: immediate provisional whole text, exact repeats on distinct fresh acquisitions -> temporal_agreement, first empty/failure retains text without TTL renewal and breaks streak, two consecutive accepted empties clear. Displayed and latest-observed identity/time are separate; no-frame expiry and reset/epoch rules are enforced. Legacy default is preserved. Temporal agreement is NOT correctness confidence, semantic completeness or translation eligibility.
+
+Coordinator Debug/Release CTest35/35 each, capture-OFF10/10, capture-only20/20 passed; fake/generated actual-engine RAW subtitle UI passed both builds with two acquisitions, agreement and no-frame TTL. Independent read-only Sol review has no blocking finding. Two20s supplied-video replays processed124 successful observations including9empty;77agreement observations are repeats, not correct/unique subtitle events. There were2actual empty clears; no annotated event-accuracy or flicker benchmark exists. Known white-backplate prepared failure and exposed180 two-line mismatch remain unchanged; no recipe/model tuning occurred.
+
+Next: annotated natural negatives/two-line/style/short-event corpus, then measure recognition and temporal event quality before promotion. No live PS5 target or translation provider/confirmed-input contract exists. Keep current modes experimental. Reuse pinned source/runtime, protect heldout splits, and never tune per expected string or claim that repeated wrong OCR is confirmed truth.
 
 ## Runtime and Session Rules
 

@@ -19,6 +19,7 @@ add_library(companion_core
     src/core/region_pipeline.cpp
     src/core/ocr_scheduler.cpp
     src/core/subtitle_preparation.cpp
+    src/core/subtitle_presentation.cpp
     src/adapters/mock/mock_frame_source.cpp)
 target_include_directories(companion_core PUBLIC include)
 target_link_libraries(companion_core PUBLIC Threads::Threads)
@@ -42,6 +43,10 @@ if(BUILD_TESTING)
     companion_warnings(ocr_scheduler_tests)
     add_test(NAME ocr_scheduler_tests COMMAND ocr_scheduler_tests)
     set_tests_properties(ocr_scheduler_tests PROPERTIES TIMEOUT 120)
+    add_executable(subtitle_presentation_tests tests/subtitle_presentation_tests.cpp)
+    target_link_libraries(subtitle_presentation_tests PRIVATE companion_core)
+    companion_warnings(subtitle_presentation_tests)
+    add_test(NAME subtitle_presentation_tests COMMAND subtitle_presentation_tests)
 endif()
 
 option(COMPANION_BUILD_WINDOWS_OCR "Build optional Windows Tesseract CLI adapter (no engine included)" OFF)

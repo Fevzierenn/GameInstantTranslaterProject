@@ -12,7 +12,7 @@ Calibrate a subtitle band containing the full expected single/two-line layout wi
 
 Recognition preprocessing is a second separable decision within this work: compare unchanged grayscale against a small predeclared set of PSM, inversion, scale or threshold profiles using current local fixtures. Select at most one explicit profile after validation; if no defensible improvement exists, keep baseline and record failures. Do not silently select different profiles for individual expected strings. Full detector/recognizer replacement remains a subsequent measured decision.
 
-Temporal presentation is a subsequent bounded increment if the initial scheduler change cannot safely include it. Until implemented, label raw observations as experimental and do not claim flicker/partial/empty handling is solved. Implement the ADR rules before connecting automatic translation.
+The later [temporal presentation increment](temporal-presentation-verification.md) implements bounded provisional/repeated observations, empty/failure rules and TTL. Mechanical tests/replay do not establish semantic completeness, OCR correctness or comparative flicker/event quality. All observations remain experimental; annotated negative/style/event evidence and confirmed translation-input rules are still required before automatic translation.
 
 ## Corpus and Metrics
 

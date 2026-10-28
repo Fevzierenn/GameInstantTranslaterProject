@@ -111,7 +111,7 @@ Each region shows Turkish OCR status and selectable read-only source text. Pendi
 
 ## Experimental Subtitle Quality Mode
 
-The user priority is faithful source text before Turkish translation. An explicit `--ocr-subtitle-mode` samples the calibrated region independently of full-region RGB stability, reports actual sample age and expires stale text. Add it to the region demo with both explicit OCR paths to exercise the new admission mode. Default mode is unchanged; these observations are unverified and temporal consensus/translation are absent.
+The user priority is faithful source text before Turkish translation. An explicit `--ocr-subtitle-mode` samples the calibrated region independently of full-region RGB stability, reports actual sample age and expires stale text. Add it to the region demo with both explicit OCR paths to exercise the new admission mode. Default mode is unchanged; these observations remain unverified. [Temporal presentation](docs/temporal-presentation-verification.md) shows an initial reading immediately, marks two matching acquisitions as temporal agreement, retains text through one empty/error without extending TTL, and clears after two consecutive empties or expiry. Repetition is not correctness; translation is absent.
 
 `--ocr-subtitle-prepare` additionally selects the experimental bright-on-dark1080p `glyph_union_v2` profile; it is not a general polarity/layout detector. A contrasting white-backplate demo fails its exact-text check. The video tool has corresponding `--subtitle-mode` and `--prepare-subtitles` switches. Selected same-video stills improve, but two-line and negative/style gates remain open. See [quality results](docs/subtitle-quality-results.md) and [promotion plan](docs/subtitle-quality-plan.md).
 

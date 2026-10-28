@@ -2,6 +2,7 @@
 #include <shellapi.h>
 #include "vlc_bridge.h"
 #include "companion/ocr.hpp"
+#include "companion/subtitle_presentation.hpp"
 #include "companion/windows/tesseract_cli_provider.hpp"
 #include <atomic>
 #include <cmath>
@@ -128,6 +129,32 @@ struct Counts {
     std::uint64_t expected_exact{}, expected_samples{}, expected_tokens{}, matched_tokens{};
     std::uint64_t normalized_bytes{};
 };
+// Presentation observations/transitions are deliberately separate from raw OCR
+// jobs and expected-text comparisons. These counters never measure event accuracy.
+struct PresentationCounts {
+    SubtitlePresentation presentation;
+    SubtitlePresentationPhase previous=SubtitlePresentationPhase::waiting;
+    bool displayed=false;
+    std::uint64_t provisional_observations{}, agreement_observations{}, empty_clears{}, expirations{};
+    void observe() {
+        const auto state=presentation.region_state(0);
+        if(state.phase==SubtitlePresentationPhase::expired && previous!=state.phase && displayed) ++expirations;
+        previous=state.phase; displayed=state.displayed_identity.has_value();
+    }
+    void accept(const OcrResult& result) {
+        observe();
+        if(!presentation.consume(result)) return;
+        const auto state=presentation.region_state(0);
+        const auto phase=state.phase;
+        if(result.status==OcrStatus::success && !result.text_utf8.empty()) {
+            if(phase==SubtitlePresentationPhase::provisional) ++provisional_observations;
+            if(phase==SubtitlePresentationPhase::temporal_agreement) ++agreement_observations;
+        }
+        if(phase==SubtitlePresentationPhase::empty && previous!=phase && displayed) ++empty_clears;
+        if(phase==SubtitlePresentationPhase::expired && previous!=phase && displayed) ++expirations;
+        previous=phase; displayed=state.displayed_identity.has_value();
+    }
+};
 std::map<std::string, std::size_t> tokens(std::string_view text) {
     std::map<std::string, std::size_t> result;
     std::string word;
@@ -140,8 +167,10 @@ std::map<std::string, std::size_t> tokens(std::string_view text) {
     if (!word.empty()) { ++result[word]; }
     return result;
 }
-void poll(OcrScheduler& scheduler, Counts& counts, const std::optional<std::string>& expected) {
+void poll(OcrScheduler& scheduler, Counts& counts, const std::optional<std::string>& expected,
+    PresentationCounts* presentation=nullptr) {
     if (auto completion = scheduler.poll()) {
+            if(presentation) presentation->accept(completion->result);
             ++counts.received;
             if (completion->result.status == OcrStatus::expired) { ++counts.expired; }
             else if (completion->result.status == OcrStatus::success) {
@@ -163,14 +192,19 @@ void poll(OcrScheduler& scheduler, Counts& counts, const std::optional<std::stri
                 }
             } else { ++counts.failed; }
     }
+    if(presentation) presentation->observe();
 }
-void recognize(OcrScheduler& scheduler, std::vector<RegionUpdate>&& batch, Counts& counts) {
+void recognize(OcrScheduler& scheduler, std::vector<RegionUpdate>&& batch, Counts& counts,
+    PresentationCounts* presentation=nullptr) {
     if (batch.empty()) { return; }
+    const auto metadata=batch.front().crop->metadata();
     ++counts.submitted;
     scheduler.submit(std::move(batch));
     auto state = scheduler.region_state(0);
     if (!state.work_pending && state.phase == OcrPhase::terminal && state.status!=OcrStatus::success) {
         if(state.status==OcrStatus::expired) ++counts.expired; else ++counts.failed;
+        if(presentation && state.status && state.identity.sequence_id==metadata.sequence_id)
+            presentation->accept({state.identity,*state.status,{},metadata.acquired_at,{}});
     }
 }
 void report(const char* name, const Counts& counts) {
@@ -322,16 +356,17 @@ int run(int argc, wchar_t** argv) {
     Counts stable_counts;
     std::uint64_t consumed = 0, last_sequence = 0;
     std::optional<Clock::time_point> subtitle_sample_time;
-    bool display_was_fresh=false;
-    std::uint64_t display_expirations=0;
+    std::unique_ptr<PresentationCounts> presentation;
+    if(subtitle_mode) {
+        presentation=std::make_unique<PresentationCounts>();
+        const auto identity=stable->region_state(0).identity;
+        presentation->presentation.configure(identity.session_id,identity.generation,identity.ocr_epoch,1);
+    }
     const auto watchdog = Clock::now() + std::chrono::duration<double>(seconds + 20);
     bool ended = false;
     while (Clock::now() < watchdog) {
         if (stable) {
-            poll(*stable, stable_counts, expected);
-            const auto view=stable->region_state(0);
-            if(subtitle_mode && display_was_fresh && view.status==OcrStatus::expired) ++display_expirations;
-            display_was_fresh=view.status==OcrStatus::success;
+            poll(*stable, stable_counts, expected,presentation.get());
         }
         FramePtr frame;
         { std::lock_guard lock(delivery.mutex); frame = std::move(delivery.latest); }
@@ -356,7 +391,7 @@ int run(int argc, wchar_t** argv) {
             } else { updates=pipeline.process(*frame); }
             // Raw recognition is a separate explicitly selected still mode;
             // paced validation owns one existing scheduler/provider only.
-            recognize(*stable, std::move(updates), stable_counts);
+            recognize(*stable, std::move(updates), stable_counts,presentation.get());
         }
         const auto state = video_decoder_state(decoder.value);
         if (state == 6) { ended = true; break; }
@@ -369,7 +404,7 @@ int run(int argc, wchar_t** argv) {
     if (stable) {
         const auto drain_deadline = Clock::now() + std::chrono::seconds(12);
         while (stable->has_work() && Clock::now() < drain_deadline) {
-            poll(*stable, stable_counts, expected);
+            poll(*stable, stable_counts, expected,presentation.get());
             if (!stable->has_work()) { break; }
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
@@ -382,7 +417,14 @@ int run(int argc, wchar_t** argv) {
     std::cout << "maximum_callback_gap_ms=" << delivery.maximum_callback_gap.count() / 1000.0 << " drained=" << drained << '\n';
     if (preview.empty()) {
         report(subtitle_mode?"experimental_subtitle":"stable", stable_counts);
-        if(subtitle_mode) std::cout<<"policy=subtitle_latest_pending preparation="<<(prepare_subtitles?"glyph_union_v2":"baseline")<<" temporal_consensus=absent quality=unverified sample_ms=250 max_age_ms=1500 display_ttl_ms=1500 display_expirations="<<display_expirations<<'\n';
+        if(subtitle_mode) {
+            presentation->observe();
+            std::cout<<"policy=subtitle_latest_pending preparation="<<(prepare_subtitles?"glyph_union_v2":"baseline")<<" temporal_presentation=experimental quality=unverified sample_ms=250 max_age_ms=1500 display_ttl_ms=1500\n";
+            std::cout<<"presentation_provisional_observations="<<presentation->provisional_observations
+                <<" presentation_agreement_observations="<<presentation->agreement_observations
+                <<" presentation_empty_clears="<<presentation->empty_clears
+                <<" presentation_expirations="<<presentation->expirations<<" event_accuracy=unmeasured\n";
+        }
     }
     return ended && consumed && drained && !delivery.failures && !stable_counts.failed ? 0 : 1;
 }
