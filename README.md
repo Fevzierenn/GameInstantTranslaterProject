@@ -109,6 +109,10 @@ To show OCR source text in the region demo, use the same explicit verified paths
 
 Each region shows Turkish OCR status and selectable read-only source text. Pending work clears older text; reconfiguration invalidates prior results. Esc closes through asynchronous worker cleanup. See [UI verification and explicit generated tests](docs/ocr-ui-verification.md). Live game trials require a confirmed target; Turkish translation is not implemented.
 
+## Optional Local Video Validation
+
+`COMPANION_BUILD_VIDEO_VALIDATION=ON` together with Windows OCR builds the explicit `video_validation` diagnostic (OFF by default). It uses an explicitly supplied installed LibVLC, checked local previews/expected references and the existing OCR pipeline. User media and derived artifacts remain ignored. Current real gameplay samples exposed OCR misses and moving-background stabilization starvation; synthetic integration passes do not establish game readiness. See [method, results and limits](docs/video-validation.md). Ordinary CTest never opens the video.
+
 ## Layout and Contracts
 
 | Path | Responsibility |

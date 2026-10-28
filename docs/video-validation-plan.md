@@ -1,0 +1,40 @@
+# Offline Game Video Validation
+
+Status: scoped design, 2026-10-28. Architecture routed to `gpt-6-astra`; repository role configuration confirms that selection, not runtime identity attestation. Implementation belongs to the explicitly routed Sol worker. No installation or PS5 capture is part of this task.
+
+## Evidence and Scope
+
+- [Coordinator-reported] The user supplied an MKV game recording under ignored `build/test-media/` and authorized local testing. FFmpeg, ffprobe and VLC were not found on PATH; later inventory found VLC installed outside PATH, no checked Python codec packages, and local MinGW Media Foundation headers. The worker is probing Media Foundation first; headers alone do not prove decode support.
+- [Verified repository] `Frame::copy` owns BGRA8 pixels; `RegionPipeline` uses `acquired_at` for temporal gates and source sequence for order. Defaults sample at 100 ms, require 250 ms stability and three observations, and reset candidates after gaps above 500 ms. Continuous background motion can prevent all emissions.
+- [Verified repository] `OcrScheduler` consumes owned region crops, creates bounded grayscale storage and invokes the existing Windows Tesseract provider. The pinned local engine/model already passed generated fixtures. Do not redo engine supply or account setup.
+- [Unverified] This video's codec, decoder compatibility, dimensions, timing, subtitle placement and recognition quality. Inspect representative decoded frames before selecting a region or transcribing ground truth.
+- [Worker-reported probe] Media Foundation read metadata as 3840x2160 AV1, approximately 60 FPS and 499.981 seconds, but RGB32 negotiation failed with `0xc00d5212`; decoding has not been demonstrated by that path. Installed VLC is the next capability candidate. Validate its output before treating metadata as decoded evidence.
+
+## Smallest Integration
+
+Use an opt-in diagnostic runner with an offline decoder or a bounded frame manifest reader. Feed actual decoded images into the existing `Frame`, `RegionPipeline`, `OcrScheduler` and `TesseractCliProvider`; do not change their production behavior. Do not implement a product video source or change `IFrameSource::take_latest()` to mean sequential delivery.
+
+Probe native Media Foundation support for this exact file first with the available headers/runtime. MKV/container support alone does not establish codec support. If it fails, consider the already installed VLC only after proving that the selected integration preserves presentation timestamps with decoded pixels; periodic snapshots alone are insufficient. Keep any external executable/runtime explicit and record its version and conversion settings. Failure is a concrete decoder prerequisite, not permission to install a replacement.
+
+A native decoder belongs entirely inside the Windows diagnostic target. Follow the private C17 bridge convention where native headers/toolchain require it; expose only plain buffers, dimensions, stride, timestamps, status and opaque ownership. Core receives no COM, Media Foundation, Python or FFmpeg types. The decoder owner is noncopyable/nonmovable. Release decoder samples only after copying; a retained `FramePtr` must survive decoder shutdown. Normalize to top-left BGRA8 SDR, validating stride, dimensions and checked byte counts; reject unsupported color/format changes rather than silently relabeling them.
+
+Decode sequentially in presentation order. Preserve media PTS/time base in `source_timestamp`. For this diagnostic only, set `acquired_at = fixed_virtual_origin + (PTS - first_PTS)` so decoding speed and OCR waits cannot alter stabilization. Record this explicit virtual-time override; it is not a host acquisition timestamp or latency measurement. Provider deadlines and process timings still use the real steady clock. Require increasing sequence numbers, validate PTS order, and fail/report discontinuities or missing timing; do not manufacture constant FPS for an unverified variable-rate file. Use a fresh session per replay; stop on dimension change pending explicit recalibration.
+
+Process frames incrementally; avoid exporting an entire decoded video or retaining an unbounded list. Keep only the current decoded frame and existing bounded pipeline/scheduler storage. Release all returned crop aliases before the next `process()` call. A short declared interval is sufficient for initial validation; record every deliberate temporal subsampling policy. Prefer every decoded frame for the stable pass so existing 100 ms gating selects observations itself.
+
+If the available VLC interface exposes a player clock rather than frame PTS, do not put that clock into `source_timestamp` or claim deterministic presentation replay. Raw decoded-image OCR remains possible with explicitly approximate playback labels. A separate paced decoded-delivery experiment may use actual monotonic callback acquisition time and record callback sequence, gaps and drops; leave source PTS absent. Such a run measures the delivered sequence, not original-frame coverage, and must service OCR asynchronously rather than pause a running player to drain it. Clearly distinguish this weaker evidence mode from the deterministic two-pass protocol below.
+
+## Two Comparable Passes
+
+1. Inspect a few representative local sample frames, select one explicit subtitle ROI relative to an explicit content rectangle, then freeze the selection for both passes. Include subtitle-visible and blank moments. Store samples, raw text and detailed reports only under ignored local build output.
+2. Transcribe a small human-readable subset with exact media timestamps before examining OCR output. Record uncertain/occluded text as excluded rather than guessing. Record ROI coordinates, interval, engine/model, PSM and all detector settings.
+3. **Raw-crop baseline:** at the selected ground-truth timestamps, use `crop_frame` and submit the crop through a separate scheduler configured for that run, bypassing only stabilization. Use the same engine, grayscale path and PSM as the stable pass. Drain each job before advancing; record success/empty/error and normalized exact-text agreement for this subset.
+4. **Unchanged stable pipeline:** replay the interval in presentation order through `RegionPipeline`, submit only its actual emitted batches, and drain submitted OCR work before continuing. Record input count, stable emission count/PTS, accepted OCR results and subtitle intervals with no stable emission. Do not add a forced timer, mask, threshold tuning or alternate OCR trigger to make the result pass.
+
+Draining jobs makes this a deterministic recognition/stabilization experiment, not a real-time queue-load test. Zero stable emissions alongside useful baseline OCR identifies gating starvation on the tested interval; it does not establish general engine accuracy or prove a particular background pixel was responsible. Describe moving-background causation as an inspected explanation unless separately measured.
+
+## Acceptance and Decision
+
+The run is useful whether recognition succeeds or fails: demonstrate real decoded pixels, valid presentation timing, a fixed inspected ROI, reproducible commands/settings, per-sample baseline outcomes and actual pipeline emissions. Keep errors and blank recognition distinct. Report exact matches as numerator/denominator on the manually transcribed subset, never broad game accuracy. Report offline processing time separately; no PS5 capture FPS, controller continuity or end-to-end latency claim follows.
+
+No new production ADR is needed for this diagnostic harness. If evidence shows stabilization starvation, propose a separate ADR amendment with explicit bounded trigger alternatives and their stale-result/CPU tradeoffs before changing the production gate. Existing TV/controller feasibility requirements remain blocking for future live integration and are neither invalidated nor newly verified by file replay.
