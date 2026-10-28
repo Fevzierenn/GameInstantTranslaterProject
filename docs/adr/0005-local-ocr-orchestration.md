@@ -1,6 +1,6 @@
 # ADR 0005 - Bounded Local OCR Behind a Portable Provider
 
-Status: proposed; design only, 2026-10-24. Architecture requested/routed to `gpt-6-astra`; runtime model identity is not independently attested by this document. Implementation must be explicitly routed to Sol after separate authorization.
+Status: portable orchestration and Windows CLI process adapter accepted and implemented on 2026-10-28 after separate user approvals; real-engine provisioning/validation and UI integration remain proposed. Original design: 2026-10-24. Architecture requested/routed to `gpt-6-astra`; runtime model identity is not independently attested by this document. Implementation, testing and independent review were explicitly routed to Sol; see [portable verification](../ocr-core-verification.md), [process design](../ocr-process-design.md) and [controlled-process verification](../ocr-process-verification.md).
 
 ## Context and Evidence
 

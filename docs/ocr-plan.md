@@ -1,12 +1,12 @@
 # First Local OCR Slice - Reviewable Implementation Plan
 
-Status: proposed, design only (2026-10-24). See [ADR 0005](adr/0005-local-ocr-orchestration.md) and [feasibility evidence](ocr-feasibility.md). Astra architecture routing is explicit; actual runtime identity is not independently exposed. Subsequent implementation must use explicit Sol routing.
+Status: steps 1 and 2 separately approved by the user and completed on 2026-10-28; [portable verification](ocr-core-verification.md), [controlled-process verification](ocr-process-verification.md). Engine provisioning and later integration are not authorized by those approvals. Original design: 2026-10-24. See [ADR 0005](adr/0005-local-ocr-orchestration.md) and [feasibility evidence](ocr-feasibility.md). Astra architecture routing is explicit; actual runtime identity is not independently exposed. Sol implemented, tested and independently reviewed both steps; [process design](ocr-process-design.md) records the focused Astra handoff for step 2.
 
 ## Scope and Approval Prerequisites
 
 Recognize English text from existing genuinely stable regions, offline, and show source text/status beside the independent live/stable previews. Turkish translation, overlays, audio, cloud credentials, automatic language detection, packaging changes and mobile are excluded. Preserve TV/controller gameplay.
 
-Before implementation, obtain explicit approval for this slice. Portable contracts/scheduling and fake-provider tests need no engine installation. Before real-engine checks, choose the dependency supply route: user supplies a trusted local Tesseract executable with its required DLLs and `eng.traineddata`, or separately authorizes obtaining those files into an isolated local directory. Agree executable/model paths and pin actual bundle/model versions, provenance and hashes without private machine details. Inventory the matching runtime/Leptonica DLL closure; verify `--version` and `--list-langs`. No system-wide installation or PATH modification is required. Upstream's Windows download guidance links third-party builds; official source documentation is not a claim that an arbitrary Windows binary is trusted or compatible. Real-engine checks depend on verifying the supplied executable and model. Live PS5 checks additionally require confirmation of the target; no new capture occurs during design.
+Step 1 approval covers portable contracts/scheduling and fake-provider tests; step 2 approval covers the Windows provider and controlled fake-child tests. Neither needs an engine installation or live capture. Before real-engine checks, choose the dependency supply route: user supplies a trusted local Tesseract executable with its required DLLs and `eng.traineddata`, or separately authorizes obtaining those files into an isolated local directory. Agree executable/model paths and pin actual bundle/model versions, provenance and hashes without private machine details. Inventory the matching runtime/Leptonica DLL closure; verify `--version` and `--list-langs`. No system-wide installation or PATH modification is required. Upstream's Windows download guidance links third-party builds; official source documentation is not a claim that an arbitrary Windows binary is trusted or compatible. Real-engine checks depend on verifying the supplied executable and model. Live PS5 checks additionally require confirmation of the target.
 
 ## Ownership, Scheduling and Budgets
 
@@ -38,7 +38,9 @@ Normalize line endings and trim only surrounding ASCII whitespace, then compare 
 
 Required deterministic cases: pending replacement; newer same-region input arriving during execution; generation/session/epoch invalidation and region reuse; A/A, A/B/A, empty/text/empty and error/same-text recovery; rejected invalid UTF-8; cancellation and late completion; fair three-region service; allocation failure; aggregate budget across reset; all three regions changing while one job runs without holding any old pipeline crop; shutdown while input pipe is blocked. Use barriers/fake time rather than sleep-based timing assertions. Fake-provider text is not OCR accuracy evidence. Real-engine generated fixtures demonstrate integration only; PS5 readability, brief subtitles, moving backgrounds, latency and controller continuity remain separate unmeasured manual acceptance items.
 
-## Proposed Portable API Shape (Not Implemented)
+## Original Portable API Sketch
+
+Step 1 now implements the concrete API in `include/companion/ocr.hpp`. This original design sketch remains explanatory; optional token outputs are deferred. The implemented scheduler additionally exposes owner-thread state/mailbox observations and cooperative shutdown completion so callers need not block their message loop. Provider construction/destruction and cancellation must be bounded by the provider implementation.
 
 ```cpp
 struct OcrIdentity {
