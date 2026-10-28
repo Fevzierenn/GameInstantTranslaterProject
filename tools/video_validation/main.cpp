@@ -123,7 +123,8 @@ struct SchedulerOwner {
     }
 };
 struct Counts {
-    std::uint64_t submitted{}, success{}, empty{}, failed{}, changed{}, busy_skips{};
+    std::uint64_t submitted{}, success{}, empty{}, failed{}, changed{}, busy_skips{}, received{}, expired{};
+    std::uint64_t accepted_age_ms_sum{}, accepted_age_ms_max{};
     std::uint64_t expected_exact{}, expected_samples{}, expected_tokens{}, matched_tokens{};
     std::uint64_t normalized_bytes{};
 };
@@ -141,7 +142,11 @@ std::map<std::string, std::size_t> tokens(std::string_view text) {
 }
 void poll(OcrScheduler& scheduler, Counts& counts, const std::optional<std::string>& expected) {
     if (auto completion = scheduler.poll()) {
-            if (completion->result.status == OcrStatus::success) {
+            ++counts.received;
+            if (completion->result.status == OcrStatus::expired) { ++counts.expired; }
+            else if (completion->result.status == OcrStatus::success) {
+                const auto age=static_cast<std::uint64_t>(std::max<std::int64_t>(0,completion->result.sample_age.count()));
+                counts.accepted_age_ms_sum+=age; counts.accepted_age_ms_max=std::max(counts.accepted_age_ms_max,age);
                 ++counts.success;
                 counts.normalized_bytes += completion->result.text_utf8.size();
                 if (completion->result.text_utf8.empty()) { ++counts.empty; }
@@ -164,7 +169,9 @@ void recognize(OcrScheduler& scheduler, std::vector<RegionUpdate>&& batch, Count
     ++counts.submitted;
     scheduler.submit(std::move(batch));
     auto state = scheduler.region_state(0);
-    if (state.phase == OcrPhase::terminal) { ++counts.failed; }
+    if (!state.work_pending && state.phase == OcrPhase::terminal && state.status!=OcrStatus::success) {
+        if(state.status==OcrStatus::expired) ++counts.expired; else ++counts.failed;
+    }
 }
 void report(const char* name, const Counts& counts) {
     std::cout << "route=" << name << " submitted=" << counts.submitted << " success=" << counts.success
@@ -172,10 +179,12 @@ void report(const char* name, const Counts& counts) {
     std::cout << "route=" << name << " busy_skips=" << counts.busy_skips
         << " expected_samples=" << counts.expected_samples << " expected_exact=" << counts.expected_exact
         << " expected_token_occurrences=" << counts.expected_tokens << " matched_token_occurrences=" << counts.matched_tokens << '\n';
-    std::cout << "route=" << name << " normalized_bytes=" << counts.normalized_bytes << '\n';
+    std::cout << "route=" << name << " normalized_bytes=" << counts.normalized_bytes
+        << " received=" << counts.received << " accepted=" << counts.success << " observed_expired=" << counts.expired
+        << " accepted_age_ms_sum=" << counts.accepted_age_ms_sum << " accepted_age_ms_max=" << counts.accepted_age_ms_max << '\n';
 }
 int run(int argc, wchar_t** argv) {
-    bool enabled = false;
+    bool enabled = false, subtitle_mode = false, prepare_subtitles = false;
     std::filesystem::path media, vlc, preview, executable, tessdata, expected_path, baseline_frame;
     std::optional<std::string> expected;
     double start = 0, seconds = 3;
@@ -189,14 +198,19 @@ int run(int argc, wchar_t** argv) {
                 "  --start <seconds> --seconds <1..60> [--width N --height N]\n"
                 "  --preview <absolute-path-under-build/video-validation> OR\n"
                 "  --roi <x,y,width,height> --executable <absolute-exe> --tessdata <absolute-dir>\n"
+                "  [--subtitle-mode] Experimental 250ms ROI admission; 1500ms recognition age/display TTL.\n"
+                "  [--prepare-subtitles] Experimental glyph_union_v2, bright-on-dark 1080p; baseline still or subtitle mode.\n"
                 "  [--expected-text-file <absolute-ignored-UTF8-file>] (fixed line valid for entire segment)\n"
                 "Or --run --baseline-frame <validated-1920x1080-BMP> --roi ... --executable ... --tessdata ... --expected-text-file ...\n"
                 "Local supplied-video evidence only. 10Hz sampled paced rendered delivery; actual callback steady time.\n"
                 "Player time is approximate; source PTS absent. OCR polls asynchronously; latest delivery may replace.\n"
+                "observed_expired counts surfaced expiry observations, not every dropped admission.\n"
                 "No recognized-text logging, capture, installation or network access.\n";
             return 0;
         }
         if (key == L"--run" && !enabled) { enabled = true; continue; }
+        if (key == L"--prepare-subtitles" && !prepare_subtitles) { prepare_subtitles = true; continue; }
+        if (key == L"--subtitle-mode" && !subtitle_mode) { subtitle_mode = true; continue; }
         if (++i >= argc) { throw std::runtime_error("arguments"); }
         const std::wstring value(argv[i]);
         if (key == L"--media") { media = value; }
@@ -218,6 +232,7 @@ int run(int argc, wchar_t** argv) {
             has_roi = true;
         } else { throw std::runtime_error("arguments"); }
     }
+    if(prepare_subtitles && ((!subtitle_mode && baseline_frame.empty()) || !preview.empty())) { throw std::runtime_error("preparation_arguments"); }
     if (!enabled || (baseline_frame.empty() && (!local_path(media) || !local_path(vlc) ||
         !std::filesystem::is_regular_file(media) || !std::filesystem::is_regular_file(vlc))) ||
         !std::isfinite(start) || start < 0 || start > 86400 ||
@@ -225,6 +240,7 @@ int run(int argc, wchar_t** argv) {
         width > 8192 || height > 8192 || static_cast<std::uint64_t>(width) * height * 4 > 64 * 1024 * 1024) {
         throw std::runtime_error("arguments");
     }
+    if(subtitle_mode && (!preview.empty() || !baseline_frame.empty())) { throw std::runtime_error("subtitle_arguments"); }
     if (!preview.empty()) {
         const auto allowed = std::filesystem::weakly_canonical("build/video-validation");
         if (!local_path(preview) || std::filesystem::weakly_canonical(preview.parent_path()) != allowed ||
@@ -254,20 +270,24 @@ int run(int argc, wchar_t** argv) {
         auto frame = read_validated_bmp(baseline_frame);
         windows::TesseractCliOptions options;
         options.executable = executable; options.tessdata_directory = tessdata; options.page_segmentation_mode = 6;
-        OcrScheduler scheduler([options] { return std::make_unique<windows::TesseractCliProvider>(options); });
+        OcrSchedulerOptions scheduler_options;
+        if(prepare_subtitles) scheduler_options.preparation_profile=OcrPreparationProfile::glyph_union_v2;
+        OcrScheduler scheduler([options] { return std::make_unique<windows::TesseractCliProvider>(options); },scheduler_options);
         SchedulerOwner owner{scheduler};
         scheduler.configure(1, 1, 1);
         Counts counts;
         auto crop = crop_frame(*frame, bounds);
         recognize(scheduler, {RegionUpdate{0, 1, bounds, std::move(crop)}}, counts);
         const auto deadline = Clock::now() + std::chrono::seconds(8);
-        while (scheduler.region_state(0).phase == OcrPhase::pending && Clock::now() < deadline) {
+        while (scheduler.has_work() && Clock::now() < deadline) {
             poll(scheduler, counts, expected);
+            if(!scheduler.has_work()) break;
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
-        std::cout << "evidence=supplied_local_video_selected_still route=raw_baseline psm=6 source_pts=absent\n";
-        report("raw_baseline", counts);
-        return counts.success == 1 && !counts.failed ? 0 : 1;
+        const auto route=prepare_subtitles?"experimental_prepared":"raw_baseline";
+        std::cout << "evidence=supplied_local_video_selected_still route="<<route<<" psm=6 source_pts=absent preparation="<<(prepare_subtitles?"glyph_union_v2":"baseline")<<" quality=unverified\n";
+        report(route, counts);
+        return counts.success == 1 && !counts.failed && !scheduler.has_work() ? 0 : 1;
     }
     Delivery delivery;
     DecoderOwner decoder;
@@ -287,17 +307,32 @@ int run(int argc, wchar_t** argv) {
         options.executable = executable; options.tessdata_directory = tessdata;
         options.page_segmentation_mode = 6;
         auto factory = [options] { return std::make_unique<windows::TesseractCliProvider>(options); };
-        stable = std::make_unique<OcrScheduler>(factory);
+        OcrSchedulerOptions scheduler_options;
+        if(prepare_subtitles) scheduler_options.preparation_profile=OcrPreparationProfile::glyph_union_v2;
+        if(subtitle_mode) {
+            scheduler_options.admission_policy=OcrAdmissionPolicy::subtitle_latest_pending;
+            scheduler_options.max_recognition_age=std::chrono::milliseconds(1500);
+            scheduler_options.display_ttl=std::chrono::milliseconds(1500);
+        }
+        stable = std::make_unique<OcrScheduler>(factory,scheduler_options);
         stable_owner = std::make_unique<SchedulerOwner>(*stable);
         pipeline.configure({1, width, height, {0,0,1,1}, {roi}});
         stable->configure(1, pipeline.generation(), 1);
     }
     Counts stable_counts;
-    std::uint64_t consumed = 0;
+    std::uint64_t consumed = 0, last_sequence = 0;
+    std::optional<Clock::time_point> subtitle_sample_time;
+    bool display_was_fresh=false;
+    std::uint64_t display_expirations=0;
     const auto watchdog = Clock::now() + std::chrono::duration<double>(seconds + 20);
     bool ended = false;
     while (Clock::now() < watchdog) {
-        if (stable) { poll(*stable, stable_counts, expected); }
+        if (stable) {
+            poll(*stable, stable_counts, expected);
+            const auto view=stable->region_state(0);
+            if(subtitle_mode && display_was_fresh && view.status==OcrStatus::expired) ++display_expirations;
+            display_was_fresh=view.status==OcrStatus::success;
+        }
         FramePtr frame;
         { std::lock_guard lock(delivery.mutex); frame = std::move(delivery.latest); }
         if (frame) {
@@ -308,7 +343,17 @@ int run(int argc, wchar_t** argv) {
                     << " height=" << height << " approximate_player_ms=" << video_decoder_approximate_time_ms(decoder.value) << '\n';
                 ended = true; break;
             }
-            auto updates = pipeline.process(*frame);
+            std::vector<RegionUpdate> updates;
+            if(subtitle_mode) {
+                const auto& metadata=frame->metadata();
+                if(metadata.sequence_id>last_sequence) {
+                    last_sequence=metadata.sequence_id;
+                    if(!subtitle_sample_time || metadata.acquired_at-*subtitle_sample_time>=std::chrono::milliseconds(250)) {
+                        updates.push_back({0,pipeline.generation(),bounds,crop_frame(*frame,bounds)});
+                        subtitle_sample_time=metadata.acquired_at;
+                    }
+                }
+            } else { updates=pipeline.process(*frame); }
             // Raw recognition is a separate explicitly selected still mode;
             // paced validation owns one existing scheduler/provider only.
             recognize(*stable, std::move(updates), stable_counts);
@@ -323,19 +368,22 @@ int run(int argc, wchar_t** argv) {
     bool drained = true;
     if (stable) {
         const auto drain_deadline = Clock::now() + std::chrono::seconds(12);
-        while (Clock::now() < drain_deadline) {
+        while (stable->has_work() && Clock::now() < drain_deadline) {
             poll(*stable, stable_counts, expected);
-            if (stable->region_state(0).phase != OcrPhase::pending) { break; }
+            if (!stable->has_work()) { break; }
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
-        drained = stable->region_state(0).phase != OcrPhase::pending;
+        drained = !stable->has_work();
     }
     std::cout << "callbacks=" << delivery.callbacks << " sampled=" << delivery.sampled
         << " consumed=" << consumed << " latest_replacements=" << delivery.replaced
         << " callback_failures=" << delivery.failures << " maximum_sample_gap_ms="
         << delivery.maximum_gap.count() / 1000.0 << " ended=" << ended << '\n';
     std::cout << "maximum_callback_gap_ms=" << delivery.maximum_callback_gap.count() / 1000.0 << " drained=" << drained << '\n';
-    if (preview.empty()) { report("stable", stable_counts); }
+    if (preview.empty()) {
+        report(subtitle_mode?"experimental_subtitle":"stable", stable_counts);
+        if(subtitle_mode) std::cout<<"policy=subtitle_latest_pending preparation="<<(prepare_subtitles?"glyph_union_v2":"baseline")<<" temporal_consensus=absent quality=unverified sample_ms=250 max_age_ms=1500 display_ttl_ms=1500 display_expirations="<<display_expirations<<'\n';
+    }
     return ended && consumed && drained && !delivery.failures && !stable_counts.failed ? 0 : 1;
 }
 }

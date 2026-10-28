@@ -40,7 +40,10 @@ struct App {
     HWND window=nullptr, primary_action=nullptr;
     std::array<HWND,3> source_text{};
     std::unique_ptr<OcrScheduler> ocr;
-    bool closing=false;
+    bool closing=false, subtitle_mode=false;
+    bool subtitle_sampled=false;
+    std::uint64_t subtitle_sequence=0, subtitle_seen_sequence=0;
+    std::chrono::steady_clock::time_point subtitle_sample_time{};
     WNDPROC original_action_procedure=nullptr;
     std::unique_ptr<companion::windows::WindowCaptureSource> source;
     RegionPipeline pipeline;
@@ -128,6 +131,7 @@ struct App {
     }
     void clear_outputs() {
         if (ocr) ocr->reset();
+        subtitle_sampled=false; subtitle_sequence=0; subtitle_seen_sequence=0; subtitle_sample_time={};
         for (auto control:source_text) if (control) SetWindowTextW(control,L"");
         for(auto& t:thumbnails) t={};
         for(auto& t:live_thumbnails) t={};
@@ -173,7 +177,7 @@ struct App {
         }
         return t;
     }
-    void sample_regions(const Frame& frame) {
+    std::vector<PixelRegion> calibrated_bounds(const Frame& frame) const {
         const auto& m=frame.metadata();
         Regions content;
         content.set(std::span<const NormalizedRegion>(&config.content,1));
@@ -183,8 +187,25 @@ struct App {
         auto bounds=regions.map(area.width,area.height);
         for(std::size_t i=0;i<bounds.size();++i) {
             bounds[i].x+=area.x; bounds[i].y+=area.y;
-            live_thumbnails[i]=thumbnail(frame,bounds[i]);
         }
+        return bounds;
+    }
+    void sample_regions(const Frame& frame) {
+        const auto bounds=calibrated_bounds(frame);
+        for(std::size_t i=0;i<bounds.size();++i) live_thumbnails[i]=thumbnail(frame,bounds[i]);
+    }
+    void sample_subtitle(const Frame& frame) {
+        const auto& m=frame.metadata();
+        if(!ocr || !subtitle_mode || config.regions.empty() || m.sequence_id<=subtitle_seen_sequence) return;
+        subtitle_seen_sequence=m.sequence_id;
+        if(subtitle_sampled && m.acquired_at-subtitle_sample_time<std::chrono::milliseconds(250)) return;
+        std::vector<RegionUpdate> batch;
+        const auto bounds=calibrated_bounds(frame);
+        for(std::size_t i=0;i<bounds.size();++i)
+            batch.push_back({i,pipeline.generation(),bounds[i],crop_frame(frame,bounds[i])});
+        // The scheduler consumes every crop; no FramePtr alias survives this call.
+        ocr->submit(std::move(batch));
+        subtitle_sampled=true; subtitle_sequence=m.sequence_id; subtitle_sample_time=m.acquired_at;
     }
     void refresh_selection_preview() {
         clear_outputs();
@@ -299,7 +320,8 @@ struct App {
         if (!updates.empty()) std::cout << "new_stable_events=" << updates.size() << " stable_events=" << events << std::endl;
         // submit consumes every pipeline crop synchronously. Previews above own
         // only copied thumbnails; no emitted crop survives the next process call.
-        if (ocr) ocr->submit(std::move(updates));
+        if (ocr && !subtitle_mode) ocr->submit(std::move(updates));
+        else { updates.clear(); sample_subtitle(*preview); }
         sync_ocr_text();
     }
     void tick() {
@@ -343,11 +365,17 @@ struct App {
         if(fatal_error) return L"OCR durduruldu";
         if(mode!=Mode::running || i>=config.regions.size()) return L"B\u00f6lge se\u00e7ilmedi";
         const auto state=ocr->region_state(i);
+        if(subtitle_mode && state.status==OcrStatus::success) {
+            auto value=state.text_utf8.empty()?L"Deneysel bo\u015f":L"Deneysel";
+            return std::wstring(value)+L" #"+std::to_wstring(state.identity.sequence_id)+L" / "+std::to_wstring(state.sample_age.count())+L" ms"+(state.work_pending?L"; yeni OCR":L"");
+        }
+        if(state.phase==OcrPhase::waiting && subtitle_mode) return L"Deneysel: b\u00f6lge aday\u0131 bekleniyor";
         if(state.phase==OcrPhase::waiting) return L"Kararl\u0131 g\u00f6r\u00fcnt\u00fc bekleniyor";
         if(state.phase==OcrPhase::pending) return L"OCR i\u015fleniyor";
         if(!state.status) return L"OCR sonucu bekleniyor";
         switch(*state.status) {
         case OcrStatus::success: return state.text_utf8.empty()?L"Metin bulunamad\u0131":L"Kaynak metin haz\u0131r";
+        case OcrStatus::expired: return state.work_pending?L"Metin eskidi; yeni OCR bekliyor":L"Metin eskidi; kullan\u0131lam\u0131yor";
         case OcrStatus::cancelled: return L"OCR iptal edildi";
         case OcrStatus::timeout: return L"OCR zaman a\u015f\u0131m\u0131";
         case OcrStatus::unavailable: return L"OCR motoru veya modeli kullan\u0131lam\u0131yor";
@@ -404,7 +432,7 @@ struct App {
             mode==Mode::regions ? L"1. Oyun i\u00e7inde altyaz\u0131 alan\u0131n\u0131 \u00e7izin (en fazla 3).  2. Se\u00e7ilen b\u00f6lgelerle ba\u015flat d\u00fc\u011fmesine t\u0131klay\u0131n." :
             run_events ? L"Canl\u0131: g\u00fcncel b\u00f6lge g\u00f6r\u00fcnt\u00fcs\u00fc. Son kararl\u0131: son alg\u0131lanan sabit de\u011fi\u015fim; eski kalabilir." :
             L"\u0130zleme \u00e7al\u0131\u015f\u0131yor; hen\u00fcz kararl\u0131 de\u011fi\u015fim alg\u0131lanmad\u0131. Sabit kalan g\u00f6r\u00fcnt\u00fc yeni olay \u00fcretmez.");
-        text(12,87,L"Se\u00e7ilen altyaz\u0131 b\u00f6lgesi: "+std::to_wstring(config.regions.size())+L" / 3    |    "+(ocr?L"OCR etkin (\u0130ngilizce)":L"OCR kapal\u0131")+L"; \u00e7eviri hen\u00fcz uygulanmad\u0131.");
+        text(12,87,L"Se\u00e7ilen altyaz\u0131 b\u00f6lgesi: "+std::to_wstring(config.regions.size())+L" / 3    |    "+(ocr?(subtitle_mode?L"Deneysel altyaz\u0131 OCR; do\u011frulanmam\u0131\u015f":L"OCR etkin (\u0130ngilizce)"):L"OCR kapal\u0131")+L"; \u00e7eviri hen\u00fcz uygulanmad\u0131.");
         text(12,109,fatal_error ? fatal_error : message);
         text(12,166,L"Enter: devam  |  C: oyun alan\u0131n\u0131 yeniden se\u00e7  |  R: b\u00f6lgeleri yenile  |  Backspace: son b\u00f6lgeyi sil  |  Esc: \u00e7\u0131k");
         text(12,186,L"G\u00f6r\u00fcnt\u00fc="+std::to_wstring(observations)+L"  Kararl\u0131 de\u011fi\u015fim="+std::to_wstring(events)+L"  Son i\u015flem (\u00b5s)="+std::to_wstring(static_cast<unsigned long long>(processing_us)));
@@ -432,7 +460,7 @@ struct App {
             const auto status=ocr_status(i);
             RECT status_bounds{x,client.bottom-137,x+slot-12,client.bottom-112};
             DrawTextW(dc,status.c_str(),-1,&status_bounds,DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX);
-            text(x,client.bottom-108,L"Kaynak metin (\u0130ngilizce)");
+            text(x,client.bottom-108,subtitle_mode?L"Deneysel kaynak; do\u011frulanmad\u0131":L"Kaynak metin (\u0130ngilizce)");
         }
 
     }
@@ -720,6 +748,56 @@ void three_region_ocr_test(App& a) {
     a.ocr.reset();
     std::cout<<"Generated OCR-enabled three-region pipeline test passed; stable_batches=2 no retained pipeline crops"<<std::endl;
 }
+void subtitle_ui_test(App& a) {
+    auto state=std::make_shared<FakeOcrState>();
+    const auto origin=std::chrono::steady_clock::now();
+    auto elapsed=std::make_shared<std::atomic<std::int64_t>>(0);
+    OcrSchedulerOptions options;
+    options.admission_policy=OcrAdmissionPolicy::subtitle_latest_pending;
+    options.max_recognition_age=std::chrono::milliseconds(1500);
+    options.display_ttl=std::chrono::milliseconds(1500);
+    options.now=[origin,elapsed]{return origin+std::chrono::milliseconds(elapsed->load());};
+    a.subtitle_mode=true; a.clear_outputs();
+    a.ocr=std::make_unique<OcrScheduler>([state]{return std::make_unique<UiFakeProvider>(state);},options);
+    configure_demo_regions(a);
+    a.observed_session=1; a.observed_width=960; a.observed_height=600;
+    const auto initial_events=a.events;
+    FramePtr latest;
+    for(unsigned sample=0;sample<8;++sample) {
+        elapsed->store(sample*100);
+        // Constant generated subtitle patch, continuously changing ROI background.
+        std::vector<std::byte> pixels(960*600*4,sample%2?std::byte{210}:std::byte{20});
+        for(std::size_t y=450;y<470;++y) for(std::size_t x=150;x<750;++x)
+            std::fill_n(pixels.data()+(y*960+x)*4,4,std::byte{255});
+        latest=Frame::copy({1,++a.sequence,options.now(),960,600,960*4,
+            PixelFormat::bgra8,ColorSpace::srgb_sdr,{}},pixels);
+        a.accept(latest);
+        if(sample==0) {
+            std::unique_lock lock(state->mutex);
+            require(state->changed.wait_for(lock,std::chrono::seconds(5),[&]{return state->started==1;}),"Subtitle UI provider did not start");
+        }
+    }
+    require(a.events==initial_events,"Moving-background UI fixture unexpectedly stabilized");
+    require(a.subtitle_sequence==a.sequence-1,"Subtitle UI sampling did not use independent 250ms interval");
+    const auto sampled=a.subtitle_sequence;
+    a.sample_subtitle(*latest); a.sample_subtitle(*a.preview);
+    require(a.subtitle_sequence==sampled,"Duplicate source sequence was sampled twice");
+    { std::lock_guard lock(state->mutex); ++state->permits; }
+    state->changed.notify_all();
+    pump_until([&]{a.service_ocr();return a.ocr->region_state(0).status==OcrStatus::success;});
+    require(control_text(a.source_text[0])==L"First line\r\nSecond line","Active subtitle result starved under newer frames");
+    require(a.ocr->region_state(0).work_pending,"Accepted subtitle did not retain newer pending-work metadata");
+    require(a.ocr_status(0).find(L"700 ms")!=std::wstring::npos,"Subtitle source age missing from status");
+    require(!a.live_thumbnails[0].pixels.empty() && a.thumbnails[0].pixels.empty(),"Subtitle mode coupled independent preview cards");
+    // Advancing only the fake clock tests no-frame expiry without sleeping.
+    elapsed->store(1500); a.service_ocr();
+    require(control_text(a.source_text[0]).empty() && a.ocr->region_state(0).status==OcrStatus::expired,"No-frame subtitle TTL did not clear the source control");
+    a.key('R');
+    require(control_text(a.source_text[0]).empty() && !a.subtitle_sampled,"Recalibration retained subtitle sample state");
+    a.ocr->request_shutdown(); pump_until([&]{return a.ocr->shutdown_complete();}); a.ocr.reset();
+    a.subtitle_mode=false;
+    std::cout<<"Generated experimental subtitle UI test passed; moving_background=1 completed=1 no_frame_expiry=1 no WGC or game-quality claim"<<std::endl;
+}
 void ocr_self_test(App& a) {
     auto state=std::make_shared<FakeOcrState>();
     a.ocr=std::make_unique<OcrScheduler>([state]{return std::make_unique<UiFakeProvider>(state);});
@@ -779,19 +857,46 @@ void ocr_self_test(App& a) {
 void engine_demo_test(App& a) {
     require(a.ocr!=nullptr,"Generated engine UI test requires both explicit OCR paths");
     configure_demo_regions(a);
-    require(SetTimer(a.window,1,30,nullptr)!=0,"Demo timer creation failed");
-    const auto initial_events=a.events;
-    pump_until([&]{return a.events>initial_events;});
-    // Freeze source generation after the first submitted fixture; a slow but
-    // valid engine must not race the interactive demo's later subtitle changes.
-    KillTimer(a.window,1);
+    if(a.subtitle_mode) {
+        // Submit exactly one generated source sample, with no subsequent frames.
+        // Before polling, work includes active, queued or completed-mailbox input.
+        a.accept(a.demo_frame());
+        const auto pending=a.ocr->region_state(0);
+        require(a.subtitle_sampled && a.ocr->has_work() && pending.work_pending,
+            "Generated subtitle engine input was not admitted as pending work");
+        require(pending.status!=OcrStatus::success && control_text(a.source_text[0]).empty(),
+            "Pending subtitle input was presented as accepted text");
+    } else {
+        require(SetTimer(a.window,1,30,nullptr)!=0,"Demo timer creation failed");
+        const auto initial_events=a.events;
+        pump_until([&]{return a.events>initial_events;});
+        // Freeze source generation after the first submitted fixture; a slow but
+        // valid engine must not race the interactive demo's later subtitle changes.
+        KillTimer(a.window,1);
+    }
     pump_until([&]{a.service_ocr();return a.ocr->region_state(0).phase==OcrPhase::terminal;});
     const auto result=a.ocr->region_state(0);
     require(result.status==OcrStatus::success,"Generated engine UI recognition failed");
     require(result.text_utf8=="Welcome to the adventure.\nFind the hidden key.","Generated engine UI text mismatch");
     require(control_text(a.source_text[0])==L"Welcome to the adventure.\r\nFind the hidden key.","Generated engine result missing from multiline UI");
-    require(!a.live_thumbnails[0].pixels.empty() && !a.thumbnails[0].pixels.empty(),"Generated engine test lost independent preview cards");
-    std::cout<<"Generated real-engine OCR UI test passed; exact_match=1 regions=1 no WGC; not game accuracy evidence"<<std::endl;
+    if(a.subtitle_mode) {
+        require(!a.live_thumbnails[0].pixels.empty() && a.thumbnails[0].pixels.empty(),
+            "Single sampled subtitle input altered independent stable preview behavior");
+        require(result.identity.sequence_id==a.subtitle_sequence && result.acquired_at &&
+            result.display_expires_at==*result.acquired_at+std::chrono::milliseconds(1500) &&
+            result.sample_age<std::chrono::milliseconds(1500),
+            "Generated subtitle result lacked acquisition-based freshness metadata");
+        pump_until([&]{a.service_ocr();return a.ocr->region_state(0).status==OcrStatus::expired;});
+        a.service_ocr();
+        const auto expired=a.ocr->region_state(0);
+        require(expired.status==OcrStatus::expired && expired.text_utf8.empty() &&
+            expired.sample_age>=std::chrono::milliseconds(1500) && control_text(a.source_text[0]).empty(),
+            "Real-engine subtitle source text did not expire without incoming frames");
+        std::cout<<"Generated real-engine experimental subtitle UI test passed; exact_match=1 pending_input=1 no_frame_expiry=1 ttl_ms=1500 regions=1 no WGC; not game accuracy evidence"<<std::endl;
+    } else {
+        require(!a.live_thumbnails[0].pixels.empty() && !a.thumbnails[0].pixels.empty(),"Generated engine test lost independent preview cards");
+        std::cout<<"Generated real-engine OCR UI test passed; exact_match=1 regions=1 no WGC; not game accuracy evidence"<<std::endl;
+    }
     a.begin_close(); pump_until([&]{a.service_ocr();return !IsWindow(a.window);});
     require(a.ocr->shutdown_complete(),"Generated engine UI close did not finish cleanup");
 }
@@ -803,13 +908,15 @@ int main(int argc,char** argv) {
         struct ArgumentsGuard { LPWSTR* values; ~ArgumentsGuard(){if(values) LocalFree(values);} } arguments_guard{wide_values};
         if(!wide_values || wide_count!=argc) throw std::runtime_error("Command line parsing failed");
         std::filesystem::path ocr_executable,ocr_tessdata;
-        bool demo=false,self=false,engine_test=false,run=false;DWORD pid=0;std::uintptr_t hwnd=0;
+        bool demo=false,self=false,engine_test=false,run=false,subtitle_mode=false,subtitle_prepare=false;DWORD pid=0;std::uintptr_t hwnd=0;
         for(int i=1;i<argc;++i) {
             const std::string_view f=argv[i];
             if(f=="--help" && argc==2) {
                 std::cout<<"regions_debug --demo | --pid <chiaki.exe PID> [--hwnd <decimal HWND>] | --self-test --run\n"
-                    "Generated real-engine UI check: --demo-ocr-test --run with both OCR paths. No capture.\n"
+                    "Generated real-engine UI check: --demo-ocr-test --run with both OCR paths. Optional subtitle flags; no capture.\n"
                     "Optional OCR: --ocr-executable <absolute-local-exe> --ocr-tessdata <absolute-local-directory>\n"
+                    "Experimental: --ocr-subtitle-mode (paired OCR paths required; sampled ROI, no consensus).\n"
+                    "Optional --ocr-subtitle-prepare requires subtitle mode; experimental glyph_union_v2 for bright-on-dark 1080p.\n"
                     "Requires an OCR-enabled build and an explicitly verified engine/model. No engine discovery.\n"
                     "C: content calibration; R: regions; drag then Enter; Backspace; Esc. No saved images/settings.\n";
                 return 0;
@@ -818,6 +925,20 @@ int main(int argc,char** argv) {
             else if(f=="--self-test"&&!self) self=true;
             else if(f=="--demo-ocr-test"&&!engine_test) engine_test=true;
             else if(f=="--run"&&!run) run=true;
+            else if(f=="--ocr-subtitle-prepare"&&!subtitle_prepare) {
+#ifndef COMPANION_REGIONS_OCR
+                throw std::invalid_argument("OCR is disabled in this build");
+#else
+                subtitle_prepare=true;
+#endif
+            }
+            else if(f=="--ocr-subtitle-mode"&&!subtitle_mode) {
+#ifndef COMPANION_REGIONS_OCR
+                throw std::invalid_argument("OCR is disabled in this build");
+#else
+                subtitle_mode=true;
+#endif
+            }
             else if(f=="--ocr-executable" || f=="--ocr-tessdata") {
 #ifndef COMPANION_REGIONS_OCR
                 throw std::invalid_argument("OCR is disabled in this build");
@@ -837,6 +958,7 @@ int main(int argc,char** argv) {
                 else hwnd=static_cast<std::uintptr_t>(n);
             } else throw std::invalid_argument("Unknown or repeated option");
         }
+        if(subtitle_prepare && !subtitle_mode) throw std::invalid_argument("Subtitle preparation requires subtitle mode");
         if(ocr_executable.empty()!=ocr_tessdata.empty()) throw std::invalid_argument("Both OCR paths are required together");
         auto absolute_local=[](const std::filesystem::path& path) {
             const auto& value=path.native();
@@ -848,18 +970,26 @@ int main(int argc,char** argv) {
         if(self && !ocr_executable.empty()) throw std::invalid_argument("Self-test uses a fake provider; real engine paths are not accepted");
         if((self||engine_test)!=run || (self&&engine_test) || ((self||engine_test)&&(demo||pid||hwnd)) || (demo&&(pid||hwnd)) || (!demo&&!self&&!engine_test&&!pid) || (hwnd&&!pid))throw std::invalid_argument("Use --demo, explicit --pid [--hwnd], or --self-test --run");
         if(engine_test && ocr_executable.empty()) throw std::invalid_argument("Generated engine UI test requires both explicit OCR paths");
-        Runtime runtime;App app;app.demo=demo||self||engine_test;
+        if(subtitle_mode && ocr_executable.empty()) throw std::invalid_argument("Subtitle mode requires both explicit OCR paths");
+        Runtime runtime;App app;app.demo=demo||self||engine_test; app.subtitle_mode=subtitle_mode;
 #ifdef COMPANION_REGIONS_OCR
         if(!ocr_executable.empty()) {
             companion::windows::TesseractCliOptions options{ocr_executable,ocr_tessdata};
-            app.ocr=std::make_unique<OcrScheduler>([options] { return std::make_unique<companion::windows::TesseractCliProvider>(options); });
+            OcrSchedulerOptions scheduler_options;
+            if(subtitle_prepare) scheduler_options.preparation_profile=OcrPreparationProfile::glyph_union_v2;
+            if(subtitle_mode) {
+                scheduler_options.admission_policy=OcrAdmissionPolicy::subtitle_latest_pending;
+                scheduler_options.max_recognition_age=std::chrono::milliseconds(1500);
+                scheduler_options.display_ttl=std::chrono::milliseconds(1500);
+            }
+            app.ocr=std::make_unique<OcrScheduler>([options] { return std::make_unique<companion::windows::TesseractCliProvider>(options); },scheduler_options);
         }
 #endif
         if(!app.demo){const auto target=verify_target(pid,hwnd);runtime.result=RoInitialize(RO_INIT_MULTITHREADED);if(FAILED(runtime.result))throw std::runtime_error("WinRT initialization failed");app.source=std::make_unique<companion::windows::WindowCaptureSource>(reinterpret_cast<std::uintptr_t>(target),companion::windows::CaptureBounds{},pid);app.source->start();}
         WNDCLASSW wc{};wc.lpfnWndProc=procedure;wc.hInstance=GetModuleHandleW(nullptr);wc.lpszClassName=L"CompanionRegionsDebugM3";wc.hCursor=LoadCursorW(nullptr,MAKEINTRESOURCEW(32515));if(!RegisterClassW(&wc))throw std::runtime_error("Window class registration failed");
         if(!CreateWindowW(wc.lpszClassName,L"Oyun \u00c7eviri Yard\u0131mc\u0131s\u0131 - B\u00f6lge Se\u00e7imi",WS_OVERLAPPEDWINDOW,CW_USEDEFAULT,CW_USEDEFAULT,1080,850,nullptr,nullptr,wc.hInstance,&app))throw std::runtime_error("Window creation failed");
         ShowWindow(app.window,SW_SHOW);UpdateWindow(app.window);
-        if(self){self_test(app);three_region_ocr_test(app);ocr_self_test(app);return 0;}
+        if(self){self_test(app);three_region_ocr_test(app);subtitle_ui_test(app);ocr_self_test(app);return 0;}
         if(engine_test){engine_demo_test(app);return 0;}
         if(!SetTimer(app.window,1,30,nullptr))throw std::runtime_error("Timer creation failed");
         MSG msg{};int status;while((status=GetMessageW(&msg,nullptr,0,0))>0){TranslateMessage(&msg);DispatchMessageW(&msg);}if(status<0)throw std::runtime_error("Message loop failed");return 0;

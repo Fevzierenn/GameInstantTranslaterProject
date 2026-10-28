@@ -38,15 +38,22 @@ struct OcrInput {
     std::size_t width{}, height{}; // Packed grayscale: stride == width.
     std::chrono::steady_clock::time_point acquired_at;
     std::shared_ptr<const GrayImage> image;
+    // Source-coordinate bounds of an optional localized recognition crop.
+    // source_bounds retains the original calibrated ROI for provenance.
+    std::optional<PixelRegion> prepared_bounds;
 };
 enum class OcrStatus {
     success, cancelled, timeout, unavailable, invalid_input, invalid_output,
-    output_limit, process_failure, resource_limit
+    // Expired is an unavailable sample/display, never recognized empty text.
+    output_limit, process_failure, resource_limit, expired
 };
 struct OcrResult {
     OcrIdentity identity;
     OcrStatus status = OcrStatus::process_failure;
     std::string text_utf8; // Only successful results contain text; empty is valid.
+    // Scheduler-authored metadata; provider-supplied values are ignored.
+    std::chrono::steady_clock::time_point acquired_at{};
+    std::chrono::milliseconds sample_age{};
 };
 class OcrProvider {
 public:
@@ -61,6 +68,8 @@ public:
     virtual OcrResult recognize(const OcrInput& input, std::stop_token stop,
         std::chrono::steady_clock::time_point deadline) = 0;
 };
+enum class OcrAdmissionPolicy { stable_latest, subtitle_latest_pending };
+enum class OcrPreparationProfile { baseline, glyph_union_v2 };
 struct OcrSchedulerOptions {
     static constexpr std::size_t image_budget = 20 * 1024 * 1024;
     std::chrono::milliseconds timeout{5000};
@@ -68,6 +77,19 @@ struct OcrSchedulerOptions {
     // Optional owner-thread allocation fault injection; throwing bad_alloc is
     // reported as resource_limit. Called after reservation, before allocation.
     std::function<void(std::size_t)> before_image_allocation;
+    OcrAdmissionPolicy admission_policy = OcrAdmissionPolicy::stable_latest;
+    // Explicit experimental bright-on-dark 1080p localization; baseline leaves
+    // grayscale unchanged. Profile selection is independent of admission.
+    OcrPreparationProfile preparation_profile = OcrPreparationProfile::baseline;
+    // Subtitle-only. Recognition accepts acquisition age <= the bound; display
+    // expires at acquired_at + display_ttl, independent of completion time.
+    std::chrono::milliseconds max_recognition_age{1500};
+    std::chrono::milliseconds display_ttl{1500};
+    // Called on owner and worker threads. Must be thread-safe, monotonic and
+    // nonthrowing; injection permits deterministic freshness/deadline tests.
+    std::function<std::chrono::steady_clock::time_point()> now = [] {
+        return std::chrono::steady_clock::now();
+    };
 };
 enum class OcrPhase { waiting, pending, terminal };
 struct OcrRegionState {
@@ -75,6 +97,10 @@ struct OcrRegionState {
     OcrPhase phase = OcrPhase::waiting;
     std::optional<OcrStatus> status;
     std::string text_utf8;
+    std::optional<std::chrono::steady_clock::time_point> acquired_at;
+    std::chrono::milliseconds sample_age{};
+    std::optional<std::chrono::steady_clock::time_point> display_expires_at;
+    bool work_pending = false;
 };
 struct OcrCompletion {
     OcrResult result;
@@ -100,8 +126,16 @@ public:
     // Callers must release any other crop aliases before RegionPipeline::process.
     // Batch identities advance together before dispatch; failures do not retry.
     void submit(std::vector<RegionUpdate>&& batch);
-    std::optional<OcrCompletion> poll(); // Stale completions are silently discarded.
+    // Identity-stale completions are discarded. Subtitle age-expired work may
+    // return expired with no text; it must not be counted as an empty observation.
+    std::optional<OcrCompletion> poll();
     bool completion_ready() const; // Observes the bounded mailbox without draining it.
+    // Atomic owner-thread snapshot including active, pending and posted work,
+    // also invalidated work still awaiting provider cleanup or mailbox drain.
+    bool has_work() const;
+    // Subtitle state retains an accepted observation while newer work is pending.
+    // At display TTL, this observer reports expired/empty without fabricating a
+    // successful empty observation. Call periodically even when no frames arrive.
     OcrRegionState region_state(std::size_t region_index) const;
     std::size_t image_bytes_in_use() const;
     void request_shutdown(); // Invalidates and requests cooperative stop; does not join.

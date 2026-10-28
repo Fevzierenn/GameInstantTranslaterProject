@@ -1,4 +1,5 @@
 #include "companion/ocr.hpp"
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <condition_variable>
@@ -39,15 +40,29 @@ FramePtr frame(std::uint64_t sequence, unsigned value = 0, std::size_t width = 4
         width, height, stride, PixelFormat::bgra8, ColorSpace::srgb_sdr, {}}, pixels);
 }
 RegionUpdate update(std::uint64_t sequence, std::size_t region = 0, std::uint64_t generation = 11,
-    std::uint64_t session = 7, std::size_t width = 4, std::size_t height = 2) {
-    return {region, generation, {3, 5, width, height}, frame(sequence, 42, width, height, session)};
+    std::uint64_t session = 7, std::size_t width = 4, std::size_t height = 2, int acquired_ms = 0) {
+    return {region, generation, {3, 5, width, height}, frame(sequence, 42, width, height, session, acquired_ms)};
 }
+struct FakeClock {
+    std::atomic<int> milliseconds{0};
+    std::chrono::steady_clock::time_point now() const {
+        return std::chrono::steady_clock::time_point{} + std::chrono::milliseconds(milliseconds.load());
+    }
+    OcrSchedulerOptions options() {
+        OcrSchedulerOptions result;
+        result.admission_policy = OcrAdmissionPolicy::subtitle_latest_pending;
+        result.now = [this] { return now(); };
+        return result;
+    }
+};
 struct Call {
     OcrIdentity identity;
     PixelRegion bounds;
     std::vector<std::uint8_t> pixels;
     std::chrono::steady_clock::time_point deadline;
     bool stopped = false;
+    std::size_t width{}, height{};
+    std::optional<PixelRegion> prepared_bounds{};
 };
 struct Control {
     std::mutex mutex;
@@ -101,7 +116,8 @@ public:
             std::lock_guard lock(c.mutex);
             index = c.calls.size();
             c.calls.push_back({input.identity, input.source_bounds,
-                {input.image->pixels().begin(), input.image->pixels().end()}, deadline, false});
+                {input.image->pixels().begin(), input.image->pixels().end()}, deadline, false,
+                input.width, input.height, input.prepared_bounds});
             if (c.retain) { c.retained.push_back(input.image); }
             c.changed.notify_all();
         }
@@ -291,9 +307,10 @@ void allocation_failure() {
     c->release(); check(completion(scheduler).result.status == OcrStatus::success, "Next changed stable input recovers allocation failure");
     shutdown(scheduler,c);
 }
-void aggregate_budget_across_reset() {
+void aggregate_budget_across_reset(bool subtitle = false) {
     auto c = std::make_shared<Control>(); c->retain = true;
-    OcrScheduler scheduler(factory(c)); scheduler.configure(7,11,3);
+    FakeClock clock;
+    OcrScheduler scheduler(factory(c), subtitle ? clock.options() : OcrSchedulerOptions{}); scheduler.configure(7,11,3);
     Cleanup cleanup{c};
     constexpr std::size_t width = 2048, height = 2048, bytes = width*height;
     scheduler.submit({update(1,0,11,7,width,height)});
@@ -320,6 +337,265 @@ void aggregate_budget_across_reset() {
     check(scheduler.image_bytes_in_use() == bytes, "Final shared image owner releases original reservations");
     c->release(); completion(scheduler);
     check(scheduler.image_bytes_in_use() == 0, "All ledger bytes return after final owner release");
+    shutdown(scheduler,c);
+}
+void subtitle_progress_and_fairness() {
+    FakeClock clock;
+    auto c = std::make_shared<Control>();
+    OcrScheduler scheduler(factory(c), clock.options()); scheduler.configure(7,11,3);
+    Cleanup cleanup{c};
+    scheduler.submit({update(1)}); await([&] { return c->count() == 1; });
+    scheduler.submit({update(2,0),update(2,1),update(2,2)});
+    scheduler.submit({update(3,0),update(3,1),update(3,2)});
+    check(!c->stopped(0) && c->count() == 1, "Subtitle replacement never cancels active recognition");
+    check(scheduler.image_bytes_in_use() == 32, "Subtitle active plus latest per-region pending bounded");
+    clock.milliseconds = 300;
+    c->release(OcrStatus::success,"brief\nsubtitle");
+    const auto first = completion(scheduler);
+    check(first.result.identity.sequence_id == 1 && first.result.sample_age == std::chrono::milliseconds(300) &&
+        first.result.acquired_at == std::chrono::steady_clock::time_point{}, "Newer pending samples do not reject active result and report acquisition age");
+    const auto first_state = scheduler.region_state(0);
+    check(first_state.identity.sequence_id == 1 && first_state.text_utf8 == "brief\nsubtitle" &&
+        first_state.work_pending && first_state.display_expires_at == std::chrono::steady_clock::time_point{} + std::chrono::milliseconds(1500),
+        "Accepted state identifies actual sample while newer work is pending");
+    for (std::size_t index = 1; index <= 3; ++index) {
+        await([&] { return c->count() == index + 1; });
+        const auto call = c->call(index);
+        check(call.identity.region_index == index % 3 && call.identity.sequence_id == (index == 3 ? 5U : 3U),
+            "Subtitle newest pending serviced fairly under hot region replacement");
+        if (index < 3) { scheduler.submit({update(index+3,0)}); }
+        c->release(); completion(scheduler);
+    }
+    scheduler.submit({update(4,0)});
+    check(!scheduler.region_state(0).work_pending && scheduler.region_state(0).identity.sequence_id == 5,
+        "Nonincreasing subtitle sequences cannot replace accepted state");
+    clock.milliseconds = 1500;
+    const auto expired = scheduler.region_state(0);
+    check(expired.status == OcrStatus::expired && expired.text_utf8.empty() &&
+        expired.sample_age == std::chrono::milliseconds(1500), "No-frame timer observation expires display at acquisition TTL");
+    check(!scheduler.poll(), "Display expiration never fabricates a successful empty observation");
+    shutdown(scheduler,c);
+}
+void subtitle_freshness_and_deadline() {
+    FakeClock clock;
+    auto c = std::make_shared<Control>();
+    auto options = clock.options(); options.timeout = std::chrono::milliseconds(500);
+    OcrScheduler scheduler(factory(c), options); scheduler.configure(7,11,1);
+    Cleanup cleanup{c};
+    clock.milliseconds = 400;
+    scheduler.submit({update(1)}); await([&] { return c->count() == 1; });
+    check(c->call(0).deadline == std::chrono::steady_clock::time_point{} + std::chrono::milliseconds(900),
+        "Provider deadline respects shorter invocation timeout");
+    scheduler.submit({update(2)});
+    clock.milliseconds = 1501;
+    c->release(OcrStatus::success,"too old");
+    auto late = completion(scheduler);
+    check(late.result.status == OcrStatus::expired && late.result.text_utf8.empty() && !late.text_changed,
+        "Acquisition-expired active completion is unavailable rather than empty success");
+    await([&] { return scheduler.completion_ready(); });
+    check(c->count() == 1, "Expired pending job discarded before provider launch");
+    const auto stale = scheduler.poll();
+    check(stale && stale->result.status == OcrStatus::expired && scheduler.image_bytes_in_use() == 0,
+        "Discarded pending storage released and expiration explicit");
+    scheduler.submit({update(3,0,11,7,4,2,1600)});
+    check(scheduler.region_state(0).status == OcrStatus::expired && scheduler.image_bytes_in_use() == 0,
+        "Future acquisition time cannot produce negative age or enter provider");
+    clock.milliseconds = 1900;
+    scheduler.submit({update(4,0,11,7,4,2,500)}); await([&] { return c->count() == 2; });
+    check(c->call(1).deadline == std::chrono::steady_clock::time_point{} + std::chrono::milliseconds(2000),
+        "Provider deadline clipped to sample remaining age");
+    clock.milliseconds = 2000;
+    c->release();
+    const auto boundary = completion(scheduler);
+    check(boundary.result.status == OcrStatus::success &&
+        boundary.result.acquired_at == std::chrono::steady_clock::time_point{} + std::chrono::milliseconds(500) &&
+        boundary.result.sample_age == std::chrono::milliseconds(1500),
+        "Recognition age boundary inclusive and acquisition metadata authored by scheduler");
+    check(scheduler.region_state(0).status == OcrStatus::expired, "Display TTL independently expires at its boundary");
+    clock.milliseconds = 3000;
+    scheduler.submit({update(5,0,11,7,4,2,1499)});
+    check(scheduler.image_bytes_in_use() == 0 && c->count() == 2, "Already stale admission does not allocate or launch");
+    scheduler.submit({update(6,0,11,7,4,2,3000)}); await([&] { return c->count() == 3; });
+    scheduler.reset(); scheduler.configure(7,11,1);
+    check(c->stopped(2) && scheduler.region_state(0).phase == OcrPhase::waiting,
+        "Subtitle reset cancels active and clears view immediately");
+    scheduler.submit({update(1,0,11,7,4,2,3000)});
+    c->release(OcrStatus::success,"old epoch"); await([&] { return scheduler.completion_ready(); });
+    check(!scheduler.poll(), "Late subtitle epoch result rejected");
+    await([&] { return c->count() == 4; }); c->release(OcrStatus::success,"fresh epoch");
+    check(completion(scheduler).result.text_utf8 == "fresh epoch", "Repeated sequence accepted in fresh epoch");
+    shutdown(scheduler,c);
+}
+void posted_work_snapshot(bool subtitle) {
+    FakeClock clock;
+    auto c = std::make_shared<Control>();
+    OcrScheduler scheduler(factory(c), subtitle ? clock.options() : OcrSchedulerOptions{});
+    scheduler.configure(7,11,1);
+    Cleanup cleanup{c};
+    check(!scheduler.has_work(), "Configured empty scheduler has no work");
+    scheduler.submit({update(1)}); await([&] { return c->count() == 1; });
+    check(scheduler.has_work(), "Active invocation included in work snapshot");
+    c->release(); await([&] { return scheduler.completion_ready(); });
+    check(scheduler.has_work(), "Posted completion remains work until owner drains it");
+    if (subtitle) { check(scheduler.region_state(0).work_pending, "Subtitle regional work includes posted completion"); }
+    scheduler.reset();
+    check(scheduler.has_work(), "Invalidated posted completion still needs drain");
+    check(!scheduler.poll() && !scheduler.has_work(), "Draining invalidated completion clears atomic work snapshot");
+    shutdown(scheduler,c);
+}
+void extreme_clock_arithmetic() {
+    using Clock = std::chrono::steady_clock;
+    using Rep = Clock::duration::rep;
+    const auto input_at = [](std::uint64_t sequence, Clock::time_point acquired) {
+        auto input = update(sequence);
+        auto metadata = input.crop->metadata(); metadata.acquired_at = acquired;
+        input.crop = Frame::copy(metadata, input.crop->pixels());
+        return input;
+    };
+    {
+        std::atomic<Rep> ticks{Clock::duration::min().count()};
+        OcrSchedulerOptions options;
+        options.admission_policy = OcrAdmissionPolicy::subtitle_latest_pending;
+        options.now = [&] { return Clock::time_point(Clock::duration(ticks.load())); };
+        auto c = std::make_shared<Control>();
+        OcrScheduler scheduler(factory(c),options); scheduler.configure(7,11,1);
+        Cleanup cleanup{c};
+        scheduler.submit({input_at(1,Clock::time_point::min())}); await([&] { return c->count() == 1; });
+        check(c->call(0).deadline == Clock::time_point::min() + std::chrono::milliseconds(1500),
+            "Minimum acquisition clock has representable bounded deadline");
+        c->release(); check(completion(scheduler).result.sample_age == std::chrono::milliseconds::zero(),
+            "Minimum timepoint can complete without overflow");
+        scheduler.submit({input_at(2,Clock::time_point::min())}); await([&] { return c->count() == 2; });
+        ticks = Clock::duration::max().count();
+        const auto view = scheduler.region_state(0);
+        check(view.status == OcrStatus::expired && view.sample_age > options.max_recognition_age,
+            "Cross-range display age and expiry never subtract signed clock ticks");
+        c->release();
+        const auto expired = completion(scheduler);
+        check(expired.result.status == OcrStatus::expired && expired.result.sample_age > options.max_recognition_age,
+            "Cross-range completion age cannot wrap into fresh acceptance");
+        scheduler.submit({input_at(3,Clock::time_point::min())});
+        check(!scheduler.has_work(), "Ancient minimum-timepoint admission rejected without allocation");
+        shutdown(scheduler,c);
+    }
+    {
+        const auto acquired = Clock::time_point::max() - std::chrono::milliseconds(100);
+        std::atomic<Rep> ticks{acquired.time_since_epoch().count()};
+        OcrSchedulerOptions options;
+        options.admission_policy = OcrAdmissionPolicy::subtitle_latest_pending;
+        options.now = [&] { return Clock::time_point(Clock::duration(ticks.load())); };
+        auto c = std::make_shared<Control>();
+        OcrScheduler scheduler(factory(c),options); scheduler.configure(7,11,1);
+        Cleanup cleanup{c};
+        scheduler.submit({input_at(1,Clock::time_point::max())});
+        check(!scheduler.has_work() && scheduler.region_state(0).status == OcrStatus::expired,
+            "Maximum future timepoint rejected without subtraction");
+        scheduler.submit({input_at(2,acquired)}); await([&] { return c->count() == 1; });
+        check(c->call(0).deadline == Clock::time_point::max(), "Deadline additions saturate at maximum timepoint");
+        c->release(); completion(scheduler);
+        check(scheduler.region_state(0).display_expires_at == Clock::time_point::max(),
+            "Display TTL addition saturates rather than wrapping");
+        ticks = Clock::duration::max().count();
+        check(scheduler.region_state(0).status == OcrStatus::expired, "Saturated TTL expires at maximum timepoint");
+        shutdown(scheduler,c);
+    }
+}
+RegionUpdate glyph_fixture(std::uint64_t sequence) {
+    constexpr std::size_t width = 100, height = 60;
+    std::vector<std::byte> pixels(width * height * 4, std::byte{0});
+    for (std::size_t y = 20; y < 28; ++y) {
+        for (const auto left : {35U,50U}) {
+            for (std::size_t x = left; x < left + 3; ++x) {
+                for (std::size_t channel = 0; channel < 3; ++channel) {
+                    pixels[(y * width + x) * 4 + channel] = std::byte{255};
+                }
+            }
+        }
+    }
+    return {0,11,{300,500,width,height},Frame::copy({7,sequence,{},width,height,width*4,
+        PixelFormat::bgra8,ColorSpace::srgb_sdr,{}},pixels)};
+}
+void preparation_ownership_and_budget() {
+    FakeClock clock;
+    auto c = std::make_shared<Control>(); c->retain = true;
+    auto options = clock.options(); options.preparation_profile = OcrPreparationProfile::glyph_union_v2;
+    std::size_t peak = 0, allocations = 0;
+    OcrScheduler* observer = nullptr;
+    options.before_image_allocation = [&](std::size_t) {
+        ++allocations; peak = std::max(peak, observer->image_bytes_in_use());
+    };
+    OcrScheduler scheduler(factory(c),options); observer = &scheduler; scheduler.configure(7,11,1);
+    Cleanup cleanup{c};
+    auto fixture = glyph_fixture(1); std::weak_ptr<const Frame> weak = fixture.crop;
+    scheduler.submit({std::move(fixture)}); check(weak.expired(), "Prepared input releases original pipeline Frame ownership");
+    await([&] { return c->count() == 1; });
+    const auto call = c->call(0);
+    constexpr std::size_t prepared_bytes = 34 * 24;
+    constexpr std::size_t original_bytes = 100 * 60;
+    constexpr std::size_t component_bytes = 4096 * 5 * sizeof(std::size_t);
+    check(call.width == 34 && call.height == 24 && call.pixels.size() == prepared_bytes &&
+        call.bounds.x == 300 && call.bounds.y == 500 && call.bounds.width == 100 && call.bounds.height == 60 &&
+        call.prepared_bounds && call.prepared_bounds->x == 327 && call.prepared_bounds->y == 512 &&
+        call.prepared_bounds->width == 34 && call.prepared_bounds->height == 24,
+        "Localized recognition uses native pixels and keeps original plus absolute prepared provenance");
+    std::vector<std::uint8_t> expected(prepared_bytes,0);
+    for (std::size_t y = 8; y < 16; ++y) {
+        for (const auto left : {8U,23U}) {
+            for (std::size_t x = left; x < left + 3; ++x) { expected[y*34+x] = 255; }
+        }
+    }
+    check(call.pixels == expected, "Preparation copies selected original grayscale without rescaling or thresholding");
+    check(allocations == 3 && peak == original_bytes * (2 + sizeof(std::size_t)) + component_bytes + prepared_bytes &&
+        scheduler.image_bytes_in_use() == prepared_bytes,
+        "Original, visited, index stack, components and output share ledger during preparation");
+    scheduler.reset(); scheduler.configure(7,11,1);
+    check(scheduler.image_bytes_in_use() == prepared_bytes, "Prepared provider-held allocation charged across reset");
+    c->release(); await([&] { return scheduler.completion_ready(); }); check(!scheduler.poll(), "Prepared old epoch result discarded");
+    c->clear_retained(); check(scheduler.image_bytes_in_use() == 0, "Final prepared owner releases ledger reservation");
+    scheduler.submit({update(2,0,11,7,100,60)}); await([&] { return c->count() == 2; });
+    const auto fallback = c->call(1);
+    check(fallback.width == 100 && fallback.height == 60 && !fallback.prepared_bounds &&
+        fallback.pixels == std::vector<std::uint8_t>(original_bytes,42),
+        "Uncertain no-candidate result uses frozen unchanged full-ROI fallback");
+    c->release(); completion(scheduler); c->clear_retained();
+    scheduler.submit({update(3,0,11,7,2048,2048)});
+    check(scheduler.image_bytes_in_use() == 0 && !scheduler.has_work(),
+        "Workspace beyond shared 20 MiB budget fails without dispatch or leaked grayscale");
+    shutdown(scheduler,c);
+}
+void preparation_allocation_failures() {
+    for (std::size_t failure_stage = 1; failure_stage <= 3; ++failure_stage) {
+        FakeClock clock;
+        auto c = std::make_shared<Control>();
+        auto options = clock.options(); options.preparation_profile = OcrPreparationProfile::glyph_union_v2;
+        std::size_t stage = 0;
+        options.before_image_allocation = [&](std::size_t) { if (++stage == failure_stage) { throw std::bad_alloc(); } };
+        OcrScheduler scheduler(factory(c),options); scheduler.configure(7,11,1);
+        Cleanup cleanup{c};
+        scheduler.submit({glyph_fixture(1)});
+        check(scheduler.region_state(0).status == OcrStatus::resource_limit && !scheduler.has_work() &&
+            scheduler.image_bytes_in_use() == 0 && c->count() == 0,
+            "Original/scratch/final output allocation faults release all reservations and report resource limit");
+        shutdown(scheduler,c);
+    }
+}
+void preparation_preserves_legacy_admission() {
+    FakeClock clock;
+    auto c = std::make_shared<Control>();
+    auto options = clock.options();
+    options.admission_policy = OcrAdmissionPolicy::stable_latest;
+    options.preparation_profile = OcrPreparationProfile::glyph_union_v2;
+    OcrScheduler scheduler(factory(c),options); scheduler.configure(7,11,1);
+    Cleanup cleanup{c};
+    scheduler.submit({glyph_fixture(1)}); await([&] { return c->count() == 1; });
+    scheduler.submit({glyph_fixture(2)});
+    check(c->stopped(0), "Explicit preparation profile does not change legacy cancellation policy");
+    c->release(); await([&] { return scheduler.completion_ready(); });
+    check(!scheduler.poll(), "Legacy superseded prepared completion remains rejected");
+    await([&] { return c->count() == 2; });
+    check(c->call(1).width == 34 && c->call(1).prepared_bounds.has_value(),
+        "Preparation selection is independent of subtitle admission policy");
+    c->release(); completion(scheduler);
     shutdown(scheduler,c);
 }
 void pipeline_crop_release() {
@@ -358,8 +634,9 @@ void owner_contract_and_cooperative_shutdown() {
         attempt([&] { scheduler.region_state(0); }); attempt([&] { scheduler.image_bytes_in_use(); });
         attempt([&] { scheduler.request_shutdown(); }); attempt([&] { scheduler.shutdown_complete(); });
         attempt([&] { scheduler.completion_ready(); });
+        attempt([&] { scheduler.has_work(); });
     }); outsider.join();
-    check(rejected == 9, "Every scheduler control/observer rejects nonowner thread");
+    check(rejected == 10, "Every scheduler control/observer rejects nonowner thread");
     rejects([&] { scheduler.configure(7,11,4); });
     rejects([&] { scheduler.region_state(1); });
     scheduler.submit({update(1)}); await([&] { return c->count() == 1; });
@@ -383,6 +660,10 @@ int main() {
         lifecycle_and_conversion(); latest_and_round_robin(); identity_and_posted_completion(); text_and_failures();
         allocation_failure(); aggregate_budget_across_reset(); pipeline_crop_release();
         owner_contract_and_cooperative_shutdown(); provider_startup_failure();
+        subtitle_progress_and_fairness(); subtitle_freshness_and_deadline(); aggregate_budget_across_reset(true);
+        posted_work_snapshot(false); posted_work_snapshot(true); extreme_clock_arithmetic();
+        preparation_ownership_and_budget(); preparation_allocation_failures();
+        preparation_preserves_legacy_admission();
     } catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
     std::cout << "OCR scheduler deterministic fake-provider tests passed\n";
 }

@@ -1,0 +1,31 @@
+# ADR 0006 - Independent Subtitle Admission and Bounded Freshness
+
+Status: experimental admission/freshness and opt-in preparation implemented, 2026-10-28; [measured results](../subtitle-quality-results.md). Temporal consensus/presentation rules below remain proposed. Requested routing: `gpt-6-astra`; runtime identity is not independently exposed. Supersedes only the stable-only admission and every-new-sequence cancellation rules of ADR 0005 **when an explicit subtitle policy is selected**. Existing stable-region behavior remains the compatibility default.
+
+## Evidence
+
+[Verified] The [local-video baseline](../video-validation.md) returned 1/5 exact still matches, three empty successes, and zero stable submissions across 555 consumed frames. This separates two failures: recognition on available crops and admission prevented by background motion. It does not establish their prevalence in other games. Existing text-only Tesseract supplies neither confidence nor boxes. Core C++20 ownership and the private Windows C17 boundary remain accepted.
+
+## Decision
+
+Separate calibrated-region observation, optional text localization, recognition preparation, provider recognition, and temporal presentation. Keep RegionPipeline RGB stability for previews/general regions; it must not be a mandatory prerequisite for subtitle OCR. First implement an opt-in sampled calibrated-ROI path, explicitly labelled an ROI candidate rather than automatic text detection. Preserve source bounds, source sequence, host acquisition time, session, generation and OCR epoch. Configuration changes invalidate all work.
+
+Use one active recognition job and at most one latest pending crop per region, serviced round-robin. In subtitle policy, newer same-region samples replace pending work but do not cancel the active job or invalidate its completion solely because their sequence is higher. Reset, reconfiguration, shutdown and deadline still cancel. Accept only the current identity epoch, monotonically newer accepted sequence, and a result within its acquisition-based age limit. Do not call an old sample current-frame recognition: publish its sequence and age while newer work is pending. Reject expired pending jobs before process launch. No replacement worker or parallel child escapes existing budgets.
+
+All images remain immutable and ledger-accounted under the aggregate 20 MiB OCR budget, including transformed images and transient preprocessing buffers. Reserve before allocation; cap dimensions/scale; retire replaced pending storage first. Release FramePtr crops synchronously before the next visual-pipeline call. Results retain metadata/text only. Detector scratch needs a separately declared cap before a future detector is implemented; the source/preview budgets are not whole-process memory limits.
+
+First slice uses a finite recognition-age bound, a sampling interval and a display TTL configured explicitly by the caller. Proposed experimental defaults are 250 ms sampling, 1500 ms maximum recognition age, and 1500 ms display TTL from accepted sample acquisition; these are hypotheses, not measured latency guarantees. Provider deadline is the earlier of its existing timeout and remaining sample age. Never renew display freshness merely because polling, sampling or a failed call occurred. No incoming frames eventually expires display. Report expiration as unavailable/stale, not recognized empty text.
+
+The following temporal policy is NOT implemented in this first increment; raw empty/failure handling remains historical behavior. Temporal consensus is a separate presentation policy, not recognition confidence. Preserve an immediately available nonempty observation as provisional so brief subtitles do not require two successful calls to exist. Two equal, separately acquired complete observations may confirm it. Retain line breaks; do not union tokens from different observations or prefer a longer string solely because it is longer. Partial and full two-line observations remain distinct. One empty success records an observation but does not immediately erase fresh nonempty text; two consecutive accepted empty observations clear it, while the finite TTL always clears stalled/ambiguous state. Failures neither vote empty nor refresh text. Reset clears immediately. Provisional text must not be silently treated as confirmed translation input.
+
+Recognition preparation is a versioned, explicit profile selected from bounded ablation evidence. No per-frame shotgun ensemble, arbitrary threshold relaxation, fabricated confidence or automatic PSM switching. Preserve the unmodified baseline. Future localization may return candidate bounds, reading order and optional provider-labelled score; recognition returns text and optional provider-labelled tokens/score. Missing values stay absent. Detection score, recognizer score and temporal agreement are different quantities; none is a calibrated correctness probability without calibration evidence.
+
+## Alternatives and Consequences
+
+Lowering whole-ROI RGB thresholds cannot establish text stability and can miss glyph edits. Timer sampling prevents total admission starvation but can read scenery and transient text; this is why quality gates and finite freshness are required. Classical text masks/backplate localization and learned detector/recognizer engines remain alternatives to compare against the same heldout corpus. ONNX/native engine reuse requires a separately scoped supply, memory, cancellation and measured-quality decision; this ADR promises no benefit and authorizes no downloads.
+
+TV gameplay and PS5 controller continuity remain blocking requirements. Existing secondary-account evidence applies only to the tested setup. Local file/synthetic checks do not revalidate live capture, HDR, remote input isolation or PS5-to-translation latency. No account, capture, input, network or mobile change is implied.
+
+## Acceptance
+
+Follow [the quality plan](../subtitle-quality-plan.md). Deterministic tests must show progress under continuous newer frames, bounded fair scheduling, stale identity/age rejection, deadline cleanup, freshness expiry without new frames, brief/nonempty and empty transitions, and unchanged compatibility policy. Real-media results are evaluated independently; passing scheduler tests cannot establish OCR quality.

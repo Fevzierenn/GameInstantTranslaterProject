@@ -1,4 +1,6 @@
 #include "companion/ocr.hpp"
+#include "companion/subtitle_preparation.hpp"
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <condition_variable>
@@ -30,6 +32,31 @@ GrayImage::~GrayImage() {
 }
 
 namespace {
+using OcrClock = std::chrono::steady_clock;
+OcrClock::time_point saturated_after(OcrClock::time_point start, std::chrono::milliseconds interval) {
+    const auto delta = std::chrono::duration_cast<OcrClock::duration>(interval);
+    if (start.time_since_epoch() > OcrClock::duration::max() - delta) {
+        return OcrClock::time_point::max();
+    }
+    return start + delta;
+}
+std::chrono::milliseconds sample_age(OcrClock::time_point acquired, OcrClock::time_point now) {
+    if (now <= acquired) { return {}; }
+    if constexpr (std::ratio_less_equal_v<OcrClock::period, std::milli>) {
+        const auto start = acquired.time_since_epoch(), end = now.time_since_epoch();
+        if (start >= OcrClock::duration::zero() || end <= OcrClock::duration::max() + start) {
+            return std::chrono::duration_cast<std::chrono::milliseconds>(now - acquired);
+        }
+    }
+    // Subtract only after conversion to a floating duration: two valid signed
+    // clock ticks can span more than duration::max(). Clamp metadata as well.
+    using Milliseconds = std::chrono::duration<long double, std::milli>;
+    const auto age = Milliseconds(now.time_since_epoch()).count() -
+        Milliseconds(acquired.time_since_epoch()).count();
+    const auto maximum = std::chrono::milliseconds::max();
+    if (age >= static_cast<long double>(maximum.count())) { return maximum; }
+    return std::chrono::milliseconds(static_cast<std::chrono::milliseconds::rep>(age));
+}
 bool ascii_space(unsigned char c) {
     return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v';
 }
@@ -70,9 +97,17 @@ bool normalize_utf8(std::string& text) {
 }
 
 struct OcrScheduler::State {
+    // Scratch allocations are scoped inside this reservation: their destructors
+    // run before its destructor makes the budget available again.
+    struct Reservation {
+        std::shared_ptr<GrayImage::Ledger> ledger;
+        std::size_t size;
+        ~Reservation() { ledger->bytes.fetch_sub(size); }
+    };
     struct Region {
         OcrRegionState view;
         std::optional<std::uint64_t> latest;
+        std::optional<std::uint64_t> accepted;
         std::optional<OcrInput> pending;
         std::optional<std::string> previous_success;
     };
@@ -110,7 +145,16 @@ struct OcrScheduler::State {
     }
     bool current(const OcrIdentity& id) const {
         return configured && id.session_id == session && id.generation == generation && id.ocr_epoch == epoch &&
-            id.region_index < count && regions[id.region_index].latest == id.sequence_id;
+            id.region_index < count && (subtitle() ?
+                (!regions[id.region_index].accepted || id.sequence_id > *regions[id.region_index].accepted) :
+                regions[id.region_index].latest == id.sequence_id);
+    }
+    bool subtitle() const {
+        return options.admission_policy == OcrAdmissionPolicy::subtitle_latest_pending;
+    }
+    bool expired(std::chrono::steady_clock::time_point acquired,
+        std::chrono::steady_clock::time_point now) const {
+        return subtitle() && (now < acquired || now > saturated_after(acquired, options.max_recognition_age));
     }
     void run() {
         std::unique_ptr<OcrProvider> provider;
@@ -118,6 +162,7 @@ struct OcrScheduler::State {
         for (;;) {
             OcrInput input;
             std::stop_token token;
+            std::chrono::steady_clock::time_point started;
             {
                 std::unique_lock lock(mutex);
                 changed.wait(lock, [&] { return stopping || (!mailbox && has_pending()); });
@@ -133,10 +178,14 @@ struct OcrScheduler::State {
                 active = input.identity;
                 active_stop = std::stop_source{};
                 token = active_stop.get_token();
+                started = options.now();
             }
             OcrResult result{input.identity, OcrStatus::unavailable, {}};
             try {
-                if (provider) { result = provider->recognize(input, token, std::chrono::steady_clock::now() + options.timeout); }
+                auto deadline = saturated_after(started, options.timeout);
+                if (subtitle()) { deadline = std::min(deadline, saturated_after(input.acquired_at, options.max_recognition_age)); }
+                if (expired(input.acquired_at, started)) { result.status = OcrStatus::expired; }
+                else if (provider) { result = provider->recognize(input, token, deadline); }
                 if (result.identity != input.identity) {
                     result = {input.identity, OcrStatus::invalid_output, {}};
                 } else if (result.text_utf8.size() > options.max_text_bytes) {
@@ -148,6 +197,7 @@ struct OcrScheduler::State {
                 if (token.stop_requested()) { result = {input.identity, OcrStatus::cancelled, {}}; }
             } catch (const std::bad_alloc&) { result = {input.identity, OcrStatus::resource_limit, {}}; }
             catch (...) { result = {input.identity, OcrStatus::process_failure, {}}; }
+            result.acquired_at = input.acquired_at;
             // Release images before publishing; results never own image storage.
             input.image.reset();
             {
@@ -167,7 +217,9 @@ struct OcrScheduler::State {
 
 OcrScheduler::OcrScheduler(ProviderFactory factory, OcrSchedulerOptions options) {
     if (!factory || options.timeout.count() <= 0 || options.timeout > std::chrono::hours(24) ||
-        options.max_text_bytes == 0 || options.max_text_bytes > 64 * 1024) {
+        options.max_text_bytes == 0 || options.max_text_bytes > 64 * 1024 || !options.now ||
+        options.max_recognition_age.count() <= 0 || options.max_recognition_age > std::chrono::hours(24) ||
+        options.display_ttl.count() <= 0 || options.display_ttl > std::chrono::hours(24)) {
         throw std::invalid_argument("Invalid OCR scheduler options");
     }
     state_ = std::make_unique<State>(std::move(factory), std::move(options));
@@ -203,6 +255,20 @@ void OcrScheduler::submit(std::vector<RegionUpdate>&& batch) {
     auto& s = *state_; s.check_owner();
     std::lock_guard lock(s.mutex);
     if (!s.configured || s.stopping) { return; }
+    const auto allocate_image = [&](std::size_t size) -> std::shared_ptr<GrayImage> {
+        if (!s.ledger->reserve(size)) { return {}; }
+        bool constructed = false;
+        try {
+            if (s.options.before_image_allocation) { s.options.before_image_allocation(size); }
+            // shared_ptr deletes raw on control-block failure, releasing ledger.
+            auto* raw = new GrayImage(s.ledger, size);
+            constructed = true;
+            return std::shared_ptr<GrayImage>(raw);
+        } catch (...) {
+            if (!constructed) { s.ledger->bytes.fetch_sub(size); }
+            return {};
+        }
+    };
     std::array<const RegionUpdate*, 3> admitted{};
     for (const auto& update : owned) {
         if (update.generation != s.generation) { continue; }
@@ -222,34 +288,31 @@ void OcrScheduler::submit(std::vector<RegionUpdate>&& batch) {
         const auto sequence = admitted[i]->crop->metadata().sequence_id;
         region.latest = sequence;
         region.pending.reset();
-        region.view = {{s.session, s.generation, s.epoch, sequence, i}, OcrPhase::pending, {}, {}};
-        if (s.active && s.active->region_index == i) { s.active_stop.request_stop(); }
+        if (!s.subtitle() || region.view.phase != OcrPhase::terminal) {
+            region.view = {{s.session, s.generation, s.epoch, sequence, i}, OcrPhase::pending, {}, {}, {}, {}, {}, false};
+        }
+        if (!s.subtitle() && s.active && s.active->region_index == i) { s.active_stop.request_stop(); }
     }
     for (std::size_t i = 0; i < s.count; ++i) {
         if (!admitted[i]) { continue; }
         auto& region = s.regions[i];
         const auto& update = *admitted[i];
         const auto& m = update.crop->metadata();
-        const auto failure = [&](OcrStatus status) { region.view.phase = OcrPhase::terminal; region.view.status = status; };
+        const auto failure = [&](OcrStatus status) {
+            if (!s.subtitle() || !region.accepted) {
+                region.view.phase = OcrPhase::terminal; region.view.status = status;
+            }
+        };
+        if (s.expired(m.acquired_at, s.options.now())) { failure(OcrStatus::expired); continue; }
         if (update.source_bounds.width != m.width || update.source_bounds.height != m.height ||
+            update.source_bounds.x > std::numeric_limits<std::size_t>::max() - m.width ||
+            update.source_bounds.y > std::numeric_limits<std::size_t>::max() - m.height ||
             m.width > std::numeric_limits<std::size_t>::max() / m.height) {
             failure(OcrStatus::invalid_input); continue;
         }
         const auto size = m.width * m.height;
-        if (!s.ledger->reserve(size)) { failure(OcrStatus::resource_limit); continue; }
-        std::shared_ptr<GrayImage> image;
-        bool constructed = false;
-        try {
-            if (s.options.before_image_allocation) { s.options.before_image_allocation(size); }
-            // If shared_ptr control-block allocation fails it deletes the image,
-            // whose destructor releases its reservation.
-            auto* raw = new GrayImage(s.ledger, size);
-            constructed = true;
-            image.reset(raw);
-        } catch (...) {
-            if (!constructed) { s.ledger->bytes.fetch_sub(size); }
-            failure(OcrStatus::resource_limit); continue;
-        }
+        auto image = allocate_image(size);
+        if (!image) { failure(OcrStatus::resource_limit); continue; }
         const auto pixels = update.crop->pixels();
         for (std::size_t y = 0; y < m.height; ++y) {
             for (std::size_t x = 0; x < m.width; ++x) {
@@ -261,7 +324,54 @@ void OcrScheduler::submit(std::vector<RegionUpdate>&& batch) {
                 image->pixels_[y * m.width + x] = static_cast<std::uint8_t>((77 * r + 150 * g + 29 * b + 128) >> 8);
             }
         }
-        region.pending = OcrInput{region.view.identity, update.source_bounds, m.width, m.height, m.acquired_at, std::move(image)};
+        std::optional<PixelRegion> prepared_bounds;
+        auto recognition_width = m.width, recognition_height = m.height;
+        if (s.options.preparation_profile == OcrPreparationProfile::glyph_union_v2) {
+            constexpr auto component_bytes = subtitle_component_capacity * sizeof(SubtitleComponent);
+            constexpr auto per_pixel_scratch = sizeof(std::uint8_t) + sizeof(std::size_t);
+            if (size > (OcrSchedulerOptions::image_budget - component_bytes) / per_pixel_scratch) {
+                failure(OcrStatus::resource_limit); continue;
+            }
+            const auto scratch_bytes = size * per_pixel_scratch + component_bytes;
+            if (!s.ledger->reserve(scratch_bytes)) { failure(OcrStatus::resource_limit); continue; }
+            State::Reservation reservation{s.ledger, scratch_bytes};
+            try {
+                if (s.options.before_image_allocation) { s.options.before_image_allocation(scratch_bytes); }
+                std::unique_ptr<std::uint8_t[]> visited(new std::uint8_t[size]);
+                std::unique_ptr<std::size_t[]> stack(new std::size_t[size]);
+                std::unique_ptr<SubtitleComponent[]> components(new SubtitleComponent[subtitle_component_capacity]);
+                const auto preparation = find_subtitle_bounds(image->pixels(), m.width, m.height,
+                    {{visited.get(), size}, {stack.get(), size}, {components.get(), subtitle_component_capacity}});
+                if (preparation.status == SubtitlePreparationStatus::resource_limit) {
+                    failure(OcrStatus::resource_limit); continue;
+                }
+                if (preparation.status == SubtitlePreparationStatus::invalid_input) {
+                    failure(OcrStatus::invalid_input); continue;
+                }
+                if (preparation.status == SubtitlePreparationStatus::candidate) {
+                    const auto& bounds = preparation.bounds;
+                    if (!bounds.width || !bounds.height || bounds.x >= m.width || bounds.y >= m.height ||
+                        bounds.width > m.width - bounds.x || bounds.height > m.height - bounds.y ||
+                        bounds.x > std::numeric_limits<std::size_t>::max() - update.source_bounds.x ||
+                        bounds.y > std::numeric_limits<std::size_t>::max() - update.source_bounds.y) {
+                        failure(OcrStatus::invalid_input); continue;
+                    }
+                    auto prepared = allocate_image(bounds.width * bounds.height);
+                    if (!prepared) { failure(OcrStatus::resource_limit); continue; }
+                    for (std::size_t y = 0; y < bounds.height; ++y) {
+                        std::copy_n(image->pixels().begin() + (bounds.y + y) * m.width + bounds.x,
+                            bounds.width, prepared->pixels_.begin() + y * bounds.width);
+                    }
+                    prepared_bounds = PixelRegion{update.source_bounds.x + bounds.x,
+                        update.source_bounds.y + bounds.y, bounds.width, bounds.height};
+                    recognition_width = bounds.width; recognition_height = bounds.height;
+                    image = std::move(prepared);
+                }
+                // no_candidate preserves the frozen unchanged full-ROI fallback.
+            } catch (...) { failure(OcrStatus::resource_limit); continue; }
+        }
+        region.pending = OcrInput{{s.session, s.generation, s.epoch, m.sequence_id, i},
+            update.source_bounds, recognition_width, recognition_height, m.acquired_at, std::move(image), prepared_bounds};
     }
     // Explicitly release the entire crop batch before notifying the worker.
     owned.clear();
@@ -276,24 +386,55 @@ std::optional<OcrCompletion> OcrScheduler::poll() {
     s.changed.notify_all();
     if (!s.current(result.identity) || s.stopping) { return {}; }
     auto& region = s.regions[result.identity.region_index];
+    const auto now = s.options.now();
+    result.sample_age = sample_age(result.acquired_at, now);
+    if (s.expired(result.acquired_at, now)) {
+        result.status = OcrStatus::expired;
+        result.text_utf8.clear();
+    }
+    region.accepted = result.identity.sequence_id;
     bool text_changed = false;
     if (result.status == OcrStatus::success) {
         text_changed = !region.previous_success || *region.previous_success != result.text_utf8;
         region.previous_success = result.text_utf8;
     }
-    region.view = {result.identity, OcrPhase::terminal, result.status, result.text_utf8};
+    region.view = {result.identity, OcrPhase::terminal, result.status, result.text_utf8, {}, {}, {}, false};
+    region.view.acquired_at = result.acquired_at;
+    region.view.sample_age = result.sample_age;
+    if (s.subtitle() && result.status == OcrStatus::success) {
+        region.view.display_expires_at = saturated_after(result.acquired_at, s.options.display_ttl);
+    }
     return OcrCompletion{std::move(result), text_changed};
 }
 OcrRegionState OcrScheduler::region_state(std::size_t index) const {
     const auto& s = *state_; s.check_owner();
     std::lock_guard lock(s.mutex);
     if (index >= s.count) { throw std::out_of_range("OCR region index"); }
-    return s.regions[index].view;
+    auto view = s.regions[index].view;
+    if (s.subtitle()) {
+        const auto now = s.options.now();
+        view.work_pending = s.regions[index].pending.has_value() ||
+            (s.active && s.active->region_index == index) ||
+            (s.mailbox && s.mailbox->identity.region_index == index);
+        if (view.acquired_at) {
+            view.sample_age = sample_age(*view.acquired_at, now);
+        }
+        if (view.display_expires_at && now >= *view.display_expires_at) {
+            view.status = OcrStatus::expired;
+            view.text_utf8.clear();
+        }
+    }
+    return view;
 }
 bool OcrScheduler::completion_ready() const {
     const auto& s = *state_; s.check_owner();
     std::lock_guard lock(s.mutex);
     return s.mailbox.has_value();
+}
+bool OcrScheduler::has_work() const {
+    const auto& s = *state_; s.check_owner();
+    std::lock_guard lock(s.mutex);
+    return s.active.has_value() || s.has_pending() || s.mailbox.has_value();
 }
 std::size_t OcrScheduler::image_bytes_in_use() const { state_->check_owner(); return state_->ledger->bytes.load(); }
 void OcrScheduler::request_shutdown() {

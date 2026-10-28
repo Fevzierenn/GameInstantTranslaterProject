@@ -8,7 +8,7 @@ Media Foundation metadata: 3840x2160 AV1, about 60.00024 FPS, 499.981 seconds, 7
 
 The installed LibVLC 3.0.8 decodes the supplied file using a private C17 bridge, dynamically loaded from an explicit local path. No install, download, PATH change or live capture occurred. Output is explicitly rescaled to 1920x1080 RV32. Owned Frame copies enter the unchanged core; source PTS is absent. `acquired_at` is actual monotonic callback delivery time. Requested seeks/player clock are approximate, not verified original-frame PTS. The tool pins the reviewed installed vmem implementation; it is an opt-in diagnostic, not a new production capture source. [VideoLAN callback contract](https://videolan.videolan.me/vlc-3.0/group__libvlc__media__player.html).
 
-Six valid previews were exported locally; five were visually inspected and transcribed before OCR. A single normalized full-render ROI (x=.20, y=.80, width=.60, height=.05; 1152x54 pixels) was selected visually and used unchanged. The subtitle backplates occupy only part of this fixed band; the rest includes moving scenery. No threshold, preprocessing, PSM or core stabilization change was made. Existing pinned Tesseract/English model and PSM 6 were reused.
+Six valid previews were exported locally; five were visually inspected and transcribed before OCR. A single normalized full-render ROI (x=.20, y=.80, width=.60, height=.05; 1152x55 actually mapped pixels; nominal height54) was selected visually and used unchanged. The subtitle backplates occupy only part of this fixed band; the rest includes moving scenery. No threshold, preprocessing, PSM or core stabilization change was made. Existing pinned Tesseract/English model and PSM 6 were reused.
 
 ## Selected Still Baseline
 
@@ -49,3 +49,5 @@ The user reported visible errors from the exploratory `vlc_probe.exe`. Its unche
 Enable `COMPANION_BUILD_VIDEO_VALIDATION=ON` with `COMPANION_BUILD_WINDOWS_OCR=ON`; the new option defaults OFF and is independent of capture. `video_validation --help` documents explicit preview, still baseline and paced modes. Preview/expected-reference files must be local and ignored; file overwrite and format checks apply. Local safe result counters remain in `build/video-validation/`.
 
 Next investigate subtitle recognition preparation/segmentation and a stabilization criterion robust to moving scenery before treating the pipeline as game-ready. Preserve these baseline results for comparison. Source format changes, SDR provenance, WGC acquisition, controller continuity, translation, live PS5 quality and latency remain unverified. No further tuning was performed in this test milestone.
+
+Later [subtitle-quality work](subtitle-quality-results.md) separately implements experimental admission and preparation; preserve this unchanged original baseline for comparison.

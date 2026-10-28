@@ -18,6 +18,7 @@ add_library(companion_core
     src/core/regions.cpp
     src/core/region_pipeline.cpp
     src/core/ocr_scheduler.cpp
+    src/core/subtitle_preparation.cpp
     src/adapters/mock/mock_frame_source.cpp)
 target_include_directories(companion_core PUBLIC include)
 target_link_libraries(companion_core PUBLIC Threads::Threads)
@@ -156,6 +157,11 @@ if(WIN32 AND COMPANION_BUILD_WINDOWS_CAPTURE)
         companion_regions_rejection(regions_debug_rejects_orphan_hwnd "${regions_mode_error}" --hwnd 1)
         companion_regions_rejection(regions_debug_rejects_duplicate_mode "Unknown or repeated option" --demo --demo)
         if(COMPANION_BUILD_WINDOWS_OCR)
+            companion_regions_rejection(regions_debug_subtitle_prepare_requires_mode "Subtitle preparation requires subtitle mode" --demo --ocr-subtitle-prepare)
+            companion_regions_rejection(regions_debug_subtitle_prepare_requires_paths "Subtitle mode requires both explicit OCR paths" --demo --ocr-subtitle-mode --ocr-subtitle-prepare)
+            companion_regions_rejection(regions_debug_subtitle_prepare_rejects_duplicate "Unknown or repeated option" --demo --ocr-subtitle-prepare --ocr-subtitle-prepare)
+            companion_regions_rejection(regions_debug_subtitle_requires_paths "Subtitle mode requires both explicit OCR paths" --demo --ocr-subtitle-mode)
+            companion_regions_rejection(regions_debug_subtitle_rejects_duplicate "Unknown or repeated option" --demo --ocr-subtitle-mode --ocr-subtitle-mode)
             companion_regions_rejection(regions_debug_requires_ocr_pair "Both OCR paths are required together" --demo --ocr-executable C:/missing.exe)
             companion_regions_rejection(regions_debug_rejects_relative_ocr "OCR paths must be absolute local paths" --demo --ocr-executable relative.exe --ocr-tessdata relative)
             companion_regions_rejection(regions_debug_self_test_rejects_engine "Self-test uses a fake provider; real engine paths are not accepted" --self-test --run --ocr-executable C:/missing.exe --ocr-tessdata C:/missing)

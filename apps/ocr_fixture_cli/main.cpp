@@ -174,6 +174,7 @@ const char* status_name(OcrStatus status) {
     case OcrStatus::output_limit: return "output_limit";
     case OcrStatus::process_failure: return "process_failure";
     case OcrStatus::resource_limit: return "resource_limit";
+    case OcrStatus::expired: return "expired";
     }
     return "unknown";
 }

@@ -2,6 +2,8 @@
 
 Status: portable orchestration, Windows CLI process adapter and isolated real-engine generated fixtures accepted and implemented on 2026-10-28 after user authorization; UI integration remains proposed. Original design: 2026-10-24. Architecture requested/routed to `gpt-6-astra`; runtime model identity is not independently attested by this document. Implementation, testing and independent review were explicitly routed to Sol; see [portable verification](../ocr-core-verification.md), [process design](../ocr-process-design.md), [controlled-process verification](../ocr-process-verification.md) and [real-engine results](../ocr-engine-verification.md).
 
+The later [ADR0006](0006-subtitle-admission-and-quality.md) supersedes stable-only admission and per-sequence active cancellation only for an explicitly selected experimental subtitle policy. Baseline compatibility remains; [quality results](../subtitle-quality-results.md) distinguish implemented freshness/preparation from proposed temporal consensus.
+
 ## Context and Evidence
 
 [Verified repository] M3 emits owned stable `RegionUpdate` crops, with at most three outstanding allocations and 40 MiB across resets. It admits a whole eligible batch atomically. Keeping even one old crop can prevent a new three-region batch. Its live/last-stable previews are independent. [Preliminary user evidence] The live transition appears to work; this is not OCR accuracy or latency evidence.

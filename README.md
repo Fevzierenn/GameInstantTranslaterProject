@@ -109,6 +109,12 @@ To show OCR source text in the region demo, use the same explicit verified paths
 
 Each region shows Turkish OCR status and selectable read-only source text. Pending work clears older text; reconfiguration invalidates prior results. Esc closes through asynchronous worker cleanup. See [UI verification and explicit generated tests](docs/ocr-ui-verification.md). Live game trials require a confirmed target; Turkish translation is not implemented.
 
+## Experimental Subtitle Quality Mode
+
+The user priority is faithful source text before Turkish translation. An explicit `--ocr-subtitle-mode` samples the calibrated region independently of full-region RGB stability, reports actual sample age and expires stale text. Add it to the region demo with both explicit OCR paths to exercise the new admission mode. Default mode is unchanged; these observations are unverified and temporal consensus/translation are absent.
+
+`--ocr-subtitle-prepare` additionally selects the experimental bright-on-dark1080p `glyph_union_v2` profile; it is not a general polarity/layout detector. A contrasting white-backplate demo fails its exact-text check. The video tool has corresponding `--subtitle-mode` and `--prepare-subtitles` switches. Selected same-video stills improve, but two-line and negative/style gates remain open. See [quality results](docs/subtitle-quality-results.md) and [promotion plan](docs/subtitle-quality-plan.md).
+
 ## Optional Local Video Validation
 
 `COMPANION_BUILD_VIDEO_VALIDATION=ON` together with Windows OCR builds the explicit `video_validation` diagnostic (OFF by default). It uses an explicitly supplied installed LibVLC, checked local previews/expected references and the existing OCR pipeline. User media and derived artifacts remain ignored. Current real gameplay samples exposed OCR misses and moving-background stabilization starvation; synthetic integration passes do not establish game readiness. See [method, results and limits](docs/video-validation.md). Ordinary CTest never opens the video.
