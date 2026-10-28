@@ -3,8 +3,13 @@
 #endif
 #include "companion/region_pipeline.hpp"
 #include "companion/windows/window_capture_source.hpp"
+#ifdef COMPANION_REGIONS_OCR
+#include "companion/windows/tesseract_cli_provider.hpp"
+#endif
+#include "companion/ocr.hpp"
 #include <windows.h>
 #include <windowsx.h>
+#include <shellapi.h>
 #include <roapi.h>
 #include <algorithm>
 #include <charconv>
@@ -16,9 +21,15 @@
 #include <string>
 #include <string_view>
 #include <vector>
+#include <array>
+#include <atomic>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
 
 namespace {
 LRESULT CALLBACK action_procedure(HWND, UINT, WPARAM, LPARAM) noexcept;
+LRESULT CALLBACK text_procedure(HWND, UINT, WPARAM, LPARAM) noexcept;
 constexpr int primary_action_id = 1001;
 using namespace companion;
 struct Rect { double x, y, w, h; };
@@ -27,6 +38,9 @@ struct Thumbnail { std::uint64_t sequence=0; int width=0, height=0; std::vector<
 // All source, pipeline, frame and window operations belong to the message-loop thread.
 struct App {
     HWND window=nullptr, primary_action=nullptr;
+    std::array<HWND,3> source_text{};
+    std::unique_ptr<OcrScheduler> ocr;
+    bool closing=false;
     WNDPROC original_action_procedure=nullptr;
     std::unique_ptr<companion::windows::WindowCaptureSource> source;
     RegionPipeline pipeline;
@@ -50,6 +64,20 @@ struct App {
     std::uint64_t observed_session=0;
     std::size_t observed_width=0, observed_height=0;
     ~App() {
+        // Exceptional teardown also preserves message processing until the worker
+        // has released its provider. Normal close finishes this before destruction.
+        if (ocr) {
+            closing=true;
+            if(window) KillTimer(window,1);
+            ocr->request_shutdown();
+            while (!ocr->shutdown_complete()) {
+                MSG msg{};
+                while (PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)) {
+                    if (msg.message!=WM_QUIT) { TranslateMessage(&msg); DispatchMessageW(&msg); }
+                }
+                MsgWaitForMultipleObjects(0,nullptr,FALSE,10,QS_ALLINPUT);
+            }
+        }
         if (source) source->stop();
         if (window && IsWindow(window)) DestroyWindow(window);
     }
@@ -57,7 +85,7 @@ struct App {
     Rect viewport() const {
         RECT client{}; GetClientRect(window,&client);
         const auto& frame=displayed(); if(!frame) return {0,0,0,0};
-        const double w=std::max(1L,client.right-24), h=std::max(1L,client.bottom-385);
+        const double w=std::max(1L,client.right-24), h=std::max(1L,client.bottom-505);
         const auto& m=frame->metadata();
         const double scale=std::min(w/static_cast<double>(m.width),h/static_cast<double>(m.height));
         return {12+(w-m.width*scale)/2,208+(h-m.height*scale)/2,m.width*scale,m.height*scale};
@@ -77,7 +105,7 @@ struct App {
     }
     static bool inside(POINT p,Rect r) { return p.x>=r.x && p.y>=r.y && p.x<=r.x+r.w && p.y<=r.y+r.h; }
     void begin_drag(POINT p) {
-        if(mode==Mode::running || !frozen || !inside(p,selectable())) return;
+        if(closing || mode==Mode::running || !frozen || !inside(p,selectable())) return;
         dragging=true; start=finish=p; SetCapture(window);
     }
     void move_drag(POINT p) { if(dragging) { finish=p; InvalidateRect(window,nullptr,FALSE); } }
@@ -99,13 +127,15 @@ struct App {
         InvalidateRect(window,nullptr,FALSE);
     }
     void clear_outputs() {
+        if (ocr) ocr->reset();
+        for (auto control:source_text) if (control) SetWindowTextW(control,L"");
         for(auto& t:thumbnails) t={};
         for(auto& t:live_thumbnails) t={};
         selection_preview=false; live_sampled=false; live_sequence=0;
         live_diagnostic_started=false; live_sample_time={}; live_diagnostic_time={};
     }
     bool action_ready() const {
-        return !fatal_error && frozen && ((mode==Mode::content && config.content.width>0 && config.content.height>0)
+        return !closing && !fatal_error && frozen && ((mode==Mode::content && config.content.width>0 && config.content.height>0)
             || (mode==Mode::regions && !config.regions.empty()));
     }
     void sync_action() {
@@ -186,7 +216,8 @@ struct App {
         sync_action();
     }
     void key(WPARAM key) {
-        if(key==VK_ESCAPE) { DestroyWindow(window); return; }
+        if(key==VK_ESCAPE) { SendMessageW(window,WM_CLOSE,0,0); return; }
+        if(closing || fatal_error) return;
         if(key=='C') edit(true);
         if(key=='R' && config.content.width>0) edit(false);
         if(key==VK_BACK && mode==Mode::regions && !config.regions.empty()) { config.regions.pop_back(); refresh_selection_preview(); message=L"Son b\u00f6lge silindi; yeni bir b\u00f6lge se\u00e7ebilirsiniz"; }
@@ -198,6 +229,7 @@ struct App {
             else if(mode==Mode::regions) {
                 const auto& m=frozen->metadata(); config.session_id=m.session_id; config.frame_width=m.width; config.frame_height=m.height;
                 pipeline.configure(config); run_events=0; frozen.reset(); mode=Mode::running;
+                if (ocr) ocr->configure(config.session_id,pipeline.generation(),config.regions.size());
                 message=L"\u0130zleme ba\u015flad\u0131. Hen\u00fcz kararl\u0131 de\u011fi\u015fim yok; canl\u0131 b\u00f6lgeler a\u015fa\u011f\u0131da";
             }
         }
@@ -210,10 +242,35 @@ struct App {
             unsigned b=12,g=12,r=12;
             if(y<32) { b=80;g=55;r=40; }
             if(x>=40 && x<width-40 && y>=70 && y<height-70) { b=65;g=45;r=26; }
-            const auto phase=(sequence/60)%3;
-            if(y>height-160 && y<height-135 && x>150 && x<width-150 && ((x/22+phase)%5!=0)) { b=230;g=230;r=230; }
             const auto i=(y*width+x)*4; pixels[i]=std::byte(b);pixels[i+1]=std::byte(g);pixels[i+2]=std::byte(r);pixels[i+3]=std::byte{255};
         }
+        // Render only generated pixels in an owned offscreen DIB. No screen DC
+        // or capture is involved; these are readable English demo subtitles.
+        HDC dc=CreateCompatibleDC(nullptr);
+        BITMAPINFO info{}; info.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
+        info.bmiHeader.biWidth=static_cast<LONG>(width); info.bmiHeader.biHeight=-static_cast<LONG>(height);
+        info.bmiHeader.biPlanes=1; info.bmiHeader.biBitCount=32; info.bmiHeader.biCompression=BI_RGB;
+        void* data=nullptr;
+        HBITMAP bitmap=dc?CreateDIBSection(dc,&info,DIB_RGB_COLORS,&data,nullptr,0):nullptr;
+        HFONT font=CreateFontW(-36,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,ANSI_CHARSET,OUT_TT_PRECIS,
+            CLIP_DEFAULT_PRECIS,NONANTIALIASED_QUALITY,DEFAULT_PITCH|FF_SWISS,L"Arial");
+        if (!dc || !bitmap || !font || !data) {
+            if(font) DeleteObject(font);
+            if(bitmap) DeleteObject(bitmap);
+            if(dc) DeleteDC(dc);
+            throw std::runtime_error("Generated demo surface failed");
+        }
+        const auto old_bitmap=SelectObject(dc,bitmap), old_font=SelectObject(dc,font);
+        std::copy(pixels.begin(),pixels.end(),static_cast<std::byte*>(data));
+        RECT subtitle{80,static_cast<LONG>(height)-180,static_cast<LONG>(width)-80,static_cast<LONG>(height)-80};
+        FillRect(dc,&subtitle,static_cast<HBRUSH>(GetStockObject(WHITE_BRUSH)));
+        SetBkColor(dc,RGB(255,255,255)); SetTextColor(dc,RGB(0,0,0));
+        const wchar_t* line=(sequence/150)%2?L"The gate is open.":L"Welcome to the adventure.";
+        TextOutW(dc,100,static_cast<int>(height)-165,line,lstrlenW(line));
+        constexpr std::wstring_view second_line=L"Find the hidden key.";
+        TextOutW(dc,100,static_cast<int>(height)-122,second_line.data(),static_cast<int>(second_line.size()));
+        GdiFlush(); std::copy_n(static_cast<std::byte*>(data),pixels.size(),pixels.data());
+        SelectObject(dc,old_font); SelectObject(dc,old_bitmap); DeleteObject(font); DeleteObject(bitmap); DeleteDC(dc);
         FrameMetadata m{session,++sequence,std::chrono::steady_clock::now(),width,height,width*4,PixelFormat::bgra8,ColorSpace::srgb_sdr,std::nullopt};
         return Frame::copy(m,pixels);
     }
@@ -229,25 +286,99 @@ struct App {
         if(mode!=Mode::running) { frozen=preview; message=changed?L"Kaynak de\u011fi\u015fti; oyun alan\u0131n\u0131 yeniden \u00e7izin":L"Fareyle oyun g\u00f6r\u00fcnt\u00fcs\u00fcn\u00fc \u00e7evreleyen bir dikd\u00f6rtgen \u00e7izin"; sync_action(); return; }
         const auto before=std::chrono::steady_clock::now();
         // The batch dies before the next process call. Only bounded display thumbnails persist.
-        const auto updates=pipeline.process(*preview);
+        auto updates=pipeline.process(*preview);
         processing_us=std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-before).count();
         for(const auto& u:updates) {
             ++events; ++run_events;
             auto& output=thumbnails.at(u.region_index);
             const auto& cm=u.crop->metadata();
             output=thumbnail(*u.crop,{0,0,cm.width,cm.height});
-            message=L"Kararl\u0131 g\u00f6r\u00fcnt\u00fc de\u011fi\u015fimi alg\u0131land\u0131: b\u00f6lge "+std::to_wstring(u.region_index+1)+L". Bu bir OCR veya \u00e7eviri sonucu de\u011fildir";
+            message=L"Kararl\u0131 g\u00f6r\u00fcnt\u00fc de\u011fi\u015fimi alg\u0131land\u0131: b\u00f6lge "+std::to_wstring(u.region_index+1);
         }
         refresh_live_preview(*preview);
         if (!updates.empty()) std::cout << "new_stable_events=" << updates.size() << " stable_events=" << events << std::endl;
+        // submit consumes every pipeline crop synchronously. Previews above own
+        // only copied thumbnails; no emitted crop survives the next process call.
+        if (ocr) ocr->submit(std::move(updates));
+        sync_ocr_text();
     }
     void tick() {
+        if (closing || fatal_error) return;
         if(demo) accept(demo_frame());
         else if(source) {
             if(auto frame=source->take_latest()) accept(std::move(frame));
             if(source->state()!=SourceState::running) { pipeline.reset(); clear_outputs(); frozen.reset(); preview.reset(); config={}; mode=Mode::content; const auto error = source->error_info(); message=L"G\u00f6r\u00fcnt\u00fc alma durdu: kategori="+std::to_wstring(static_cast<int>(error.category))+L" kod="+std::to_wstring(error.native_code)+L" a\u015fama="+std::to_wstring(error.native_stage); sync_action(); KillTimer(window,1); }
         }
         InvalidateRect(window,nullptr,FALSE);
+    }
+    static std::wstring wide_text(const std::string& text) {
+        if(text.empty()) return {};
+        const int size=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,text.data(),static_cast<int>(text.size()),nullptr,0);
+        if(!size) throw std::runtime_error("Invalid OCR UTF-8");
+        std::wstring value(static_cast<std::size_t>(size),L'\0');
+        if(!MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,text.data(),static_cast<int>(text.size()),value.data(),size))
+            throw std::runtime_error("Invalid OCR UTF-8");
+        std::wstring lines; lines.reserve(value.size());
+        for(auto ch:value) { if(ch==L'\n') lines+=L'\r'; lines+=ch; }
+        return lines;
+    }
+    void sync_ocr_text() {
+        for(std::size_t i=0;i<source_text.size();++i) {
+            if(!source_text[i]) continue;
+            std::wstring value;
+            if(ocr && i<config.regions.size() && mode==Mode::running && !closing && !fatal_error) {
+                const auto state=ocr->region_state(i);
+                if(state.phase==OcrPhase::terminal && state.status==OcrStatus::success) value=wide_text(state.text_utf8);
+            }
+            // Avoid resetting the user's selection/scroll on every timer tick.
+            const int length=GetWindowTextLengthW(source_text[i]);
+            std::wstring current(static_cast<std::size_t>(length)+1,L'\0');
+            GetWindowTextW(source_text[i],current.data(),length+1); current.resize(static_cast<std::size_t>(length));
+            if(current!=value) SetWindowTextW(source_text[i],value.c_str());
+        }
+    }
+    std::wstring ocr_status(std::size_t i) const {
+        if(!ocr) return L"OCR kapal\u0131";
+        if(closing) return L"OCR kapat\u0131l\u0131yor";
+        if(fatal_error) return L"OCR durduruldu";
+        if(mode!=Mode::running || i>=config.regions.size()) return L"B\u00f6lge se\u00e7ilmedi";
+        const auto state=ocr->region_state(i);
+        if(state.phase==OcrPhase::waiting) return L"Kararl\u0131 g\u00f6r\u00fcnt\u00fc bekleniyor";
+        if(state.phase==OcrPhase::pending) return L"OCR i\u015fleniyor";
+        if(!state.status) return L"OCR sonucu bekleniyor";
+        switch(*state.status) {
+        case OcrStatus::success: return state.text_utf8.empty()?L"Metin bulunamad\u0131":L"Kaynak metin haz\u0131r";
+        case OcrStatus::cancelled: return L"OCR iptal edildi";
+        case OcrStatus::timeout: return L"OCR zaman a\u015f\u0131m\u0131";
+        case OcrStatus::unavailable: return L"OCR motoru veya modeli kullan\u0131lam\u0131yor";
+        case OcrStatus::invalid_input: return L"OCR g\u00f6r\u00fcnt\u00fcs\u00fc ge\u00e7ersiz";
+        case OcrStatus::invalid_output: return L"OCR metni ge\u00e7ersiz";
+        case OcrStatus::output_limit: return L"OCR metin s\u0131n\u0131r\u0131 a\u015f\u0131ld\u0131";
+        case OcrStatus::resource_limit: return L"OCR bellek s\u0131n\u0131r\u0131 a\u015f\u0131ld\u0131";
+        case OcrStatus::process_failure: return L"OCR i\u015flemi ba\u015far\u0131s\u0131z";
+        }
+        return L"OCR hatas\u0131";
+    }
+    void layout_text() {
+        RECT client{}; GetClientRect(window,&client);
+        const int slot=std::max(1L,(client.right-24)/3);
+        for(std::size_t i=0;i<source_text.size();++i) if(source_text[i])
+            MoveWindow(source_text[i],12+static_cast<int>(i)*slot,client.bottom-85,std::max(1,slot-12),73,TRUE);
+    }
+    void begin_close() {
+        if(closing) return;
+        closing=true; KillTimer(window,1); dragging=false; ReleaseCapture();
+        if(source) source->stop();
+        pipeline.reset(); clear_outputs(); sync_action();
+        if(ocr) ocr->request_shutdown();
+        service_ocr();
+    }
+    void service_ocr() {
+        if(closing) {
+            if(!ocr || ocr->shutdown_complete()) DestroyWindow(window);
+            return;
+        }
+        if(ocr) { ocr->poll(); sync_ocr_text(); InvalidateRect(window,nullptr,FALSE); }
     }
     static void bitmap(HDC dc,Rect r,const void* pixels,int width,int height) {
         BITMAPINFO info{}; info.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);info.bmiHeader.biWidth=width;info.bmiHeader.biHeight=-height;info.bmiHeader.biPlanes=1;info.bmiHeader.biBitCount=32;info.bmiHeader.biCompression=BI_RGB;
@@ -273,7 +404,7 @@ struct App {
             mode==Mode::regions ? L"1. Oyun i\u00e7inde altyaz\u0131 alan\u0131n\u0131 \u00e7izin (en fazla 3).  2. Se\u00e7ilen b\u00f6lgelerle ba\u015flat d\u00fc\u011fmesine t\u0131klay\u0131n." :
             run_events ? L"Canl\u0131: g\u00fcncel b\u00f6lge g\u00f6r\u00fcnt\u00fcs\u00fc. Son kararl\u0131: son alg\u0131lanan sabit de\u011fi\u015fim; eski kalabilir." :
             L"\u0130zleme \u00e7al\u0131\u015f\u0131yor; hen\u00fcz kararl\u0131 de\u011fi\u015fim alg\u0131lanmad\u0131. Sabit kalan g\u00f6r\u00fcnt\u00fc yeni olay \u00fcretmez.");
-        text(12,87,L"Se\u00e7ilen altyaz\u0131 b\u00f6lgesi: "+std::to_wstring(config.regions.size())+L" / 3    |    OCR ve \u00e7eviri hen\u00fcz uygulanmad\u0131.");
+        text(12,87,L"Se\u00e7ilen altyaz\u0131 b\u00f6lgesi: "+std::to_wstring(config.regions.size())+L" / 3    |    "+(ocr?L"OCR etkin (\u0130ngilizce)":L"OCR kapal\u0131")+L"; \u00e7eviri hen\u00fcz uygulanmad\u0131.");
         text(12,109,fatal_error ? fatal_error : message);
         text(12,166,L"Enter: devam  |  C: oyun alan\u0131n\u0131 yeniden se\u00e7  |  R: b\u00f6lgeleri yenile  |  Backspace: son b\u00f6lgeyi sil  |  Esc: \u00e7\u0131k");
         text(12,186,L"G\u00f6r\u00fcnt\u00fc="+std::to_wstring(observations)+L"  Kararl\u0131 de\u011fi\u015fim="+std::to_wstring(events)+L"  Son i\u015flem (\u00b5s)="+std::to_wstring(static_cast<unsigned long long>(processing_us)));
@@ -290,14 +421,18 @@ struct App {
         for(std::size_t i=0;i<live_thumbnails.size();++i) {
             const int x=12+static_cast<int>(i)*slot;
             auto draw_card=[&](int left,const Thumbnail& t,const std::wstring& label) {
-                RECT label_bounds{left,client.bottom-155,left+card,client.bottom-132};
+                RECT label_bounds{left,client.bottom-275,left+card,client.bottom-252};
                 DrawTextW(dc,label.c_str(),static_cast<int>(label.size()),&label_bounds,DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX);
                 if(t.pixels.empty()) return;
                 const double scale=std::min(1.0,static_cast<double>(card)/t.width);
-                bitmap(dc,{static_cast<double>(left),static_cast<double>(client.bottom-132),t.width*scale,t.height*scale},t.pixels.data(),t.width,t.height);
+                bitmap(dc,{static_cast<double>(left),static_cast<double>(client.bottom-252),t.width*scale,t.height*scale},t.pixels.data(),t.width,t.height);
             };
             draw_card(x,live_thumbnails[i],(selection_preview?L"Donmu\u015f se\u00e7im ":L"Canl\u0131 ")+std::to_wstring(i+1));
             draw_card(x+card+4,thumbnails[i],L"Son kararl\u0131 "+std::to_wstring(i+1));
+            const auto status=ocr_status(i);
+            RECT status_bounds{x,client.bottom-137,x+slot-12,client.bottom-112};
+            DrawTextW(dc,status.c_str(),-1,&status_bounds,DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX);
+            text(x,client.bottom-108,L"Kaynak metin (\u0130ngilizce)");
         }
 
     }
@@ -317,6 +452,16 @@ LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM w, LPARAM l) noexce
                     12,132,330,30,window,reinterpret_cast<HMENU>(static_cast<INT_PTR>(primary_action_id)),GetModuleHandleW(nullptr),nullptr);
                 if (!app->primary_action) return -1;
                 app->original_action_procedure=reinterpret_cast<WNDPROC>(SetWindowLongPtrW(app->primary_action,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(action_procedure)));
+                for(auto& control:app->source_text) {
+                    control=CreateWindowExW(WS_EX_CLIENTEDGE,L"EDIT",L"",WS_CHILD|WS_VISIBLE|WS_TABSTOP|WS_VSCROLL|
+                        ES_MULTILINE|ES_READONLY|ES_AUTOVSCROLL,0,0,1,1,window,nullptr,GetModuleHandleW(nullptr),nullptr);
+                    if(!control) return -1;
+                    SendMessageW(control,EM_SETLIMITTEXT,128*1024,0);
+                    const auto original=SetWindowLongPtrW(control,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(text_procedure));
+                    SetWindowLongPtrW(control,GWLP_USERDATA,original);
+                }
+                app->layout_text();
+                if(!SetTimer(window,2,30,nullptr)) return -1;
                 app->sync_action();
                 return 0;
             case WM_COMMAND:
@@ -326,7 +471,10 @@ LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM w, LPARAM l) noexce
                 app->paint();
                 return 0;
             case WM_TIMER:
-                app->tick();
+                if(w==2) app->service_ocr(); else if(w==1) app->tick();
+                return 0;
+            case WM_CLOSE:
+                app->begin_close();
                 return 0;
             case WM_KEYDOWN:
                 if (w==VK_TAB && app->action_ready()) SetFocus(app->primary_action);
@@ -349,10 +497,12 @@ LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM w, LPARAM l) noexce
                 app->dragging = false;
                 ReleaseCapture();
                 if (app->primary_action) MoveWindow(app->primary_action,12,132,std::max(1, std::min(330,GET_X_LPARAM(l)-24)),30,TRUE);
+                app->layout_text();
                 InvalidateRect(window, nullptr, FALSE);
                 return 0;
             case WM_DESTROY:
                 KillTimer(window, 1);
+                KillTimer(window, 2);
                 if (app->source) app->source->stop();
                 PostQuitMessage(0);
                 return 0;
@@ -383,6 +533,11 @@ LRESULT CALLBACK action_procedure(HWND button, UINT message, WPARAM w, LPARAM l)
         return 0;
     }
     return app && app->original_action_procedure ? CallWindowProcW(app->original_action_procedure,button,message,w,l) : DefWindowProcW(button,message,w,l);
+}
+LRESULT CALLBACK text_procedure(HWND control, UINT message, WPARAM w, LPARAM l) noexcept {
+    if(message==WM_KEYDOWN && w==VK_ESCAPE) { SendMessageW(GetParent(control),WM_CLOSE,0,0); return 0; }
+    const auto original=reinterpret_cast<WNDPROC>(GetWindowLongPtrW(control,GWLP_USERDATA));
+    return original?CallWindowProcW(original,control,message,w,l):DefWindowProcW(control,message,w,l);
 }
 struct Target { DWORD pid; HWND window=nullptr;unsigned count=0; HWND requested=nullptr;bool matched=false; };
 BOOL CALLBACK enumerate(HWND window,LPARAM value) { auto& t=*reinterpret_cast<Target*>(value); DWORD pid=0;GetWindowThreadProcessId(window,&pid);if(pid==t.pid && IsWindowVisible(window)){t.window=window;++t.count;if(window==t.requested)t.matched=true;}return TRUE; }
@@ -472,18 +627,240 @@ void self_test(App& a) {
     key(VK_RETURN); require(a.mode==Mode::regions,"Repeated Enter skipped region selection");
     UpdateWindow(a.window);std::cout<<"Synthetic owned-window selection self-test passed; no WGC; observations="<<a.observations<<" stable_events="<<a.events<<std::endl;
 }
+// Integration checks gate the worker explicitly. Timeouts below are deadlock
+// guards, never assumptions about OCR or scheduling speed.
+struct FakeOcrState {
+    std::mutex mutex;
+    std::condition_variable changed;
+    unsigned started=0, permits=0;
+    std::string text="First line\nSecond line";
+    OcrStatus status=OcrStatus::success;
+    bool hold_cleanup=false, release_cleanup=false;
+    std::thread::id owner=std::this_thread::get_id();
+};
+class UiFakeProvider final:public OcrProvider {
+public:
+    explicit UiFakeProvider(std::shared_ptr<FakeOcrState> state):state_(std::move(state)) {
+        if(std::this_thread::get_id()==state_->owner) throw std::runtime_error("Provider constructed on UI thread");
+    }
+    ~UiFakeProvider() override {
+        std::unique_lock lock(state_->mutex);
+        state_->changed.wait_for(lock,std::chrono::seconds(5),[&]{return !state_->hold_cleanup || state_->release_cleanup;});
+    }
+    OcrResult recognize(const OcrInput& input,std::stop_token stop,std::chrono::steady_clock::time_point) override {
+        std::stop_callback callback(stop,[&]{state_->changed.notify_all();});
+        std::unique_lock lock(state_->mutex);
+        ++state_->started; state_->changed.notify_all();
+        state_->changed.wait(lock,[&]{return state_->permits || stop.stop_requested();});
+        if(stop.stop_requested()) return {input.identity,OcrStatus::cancelled,{}};
+        --state_->permits;
+        return {input.identity,state_->status,state_->status==OcrStatus::success?state_->text:std::string{}};
+    }
+private:
+    std::shared_ptr<FakeOcrState> state_;
+};
+template<class Predicate> void pump_until(Predicate ready) {
+    const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(15);
+    while(!ready()) {
+        require(std::chrono::steady_clock::now()<deadline,"UI integration wait timed out");
+        MSG msg{};
+        while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)) {
+            if(msg.message!=WM_QUIT) {TranslateMessage(&msg);DispatchMessageW(&msg);}
+        }
+        MsgWaitForMultipleObjects(0,nullptr,FALSE,5,QS_ALLINPUT);
+    }
+}
+std::wstring control_text(HWND control) {
+    const int size=GetWindowTextLengthW(control);
+    std::wstring value(static_cast<std::size_t>(size)+1,L'\0');
+    GetWindowTextW(control,value.data(),size+1); value.resize(static_cast<std::size_t>(size)); return value;
+}
+void configure_demo_regions(App& a) {
+    a.frozen.reset(); a.config={1,960,600,{0,0,1,1},{{80.0/960,420.0/600,800.0/960,100.0/600}}};
+    a.pipeline.configure(a.config); a.mode=Mode::running;
+    if(a.ocr) a.ocr->configure(1,a.pipeline.generation(),1);
+    a.sync_action();
+}
+void three_region_ocr_test(App& a) {
+    auto state=std::make_shared<FakeOcrState>();
+    a.ocr=std::make_unique<OcrScheduler>([state]{return std::make_unique<UiFakeProvider>(state);});
+    configure_demo_regions(a);
+    a.config.regions.resize(3,a.config.regions.front());
+    a.pipeline.configure(a.config); a.ocr->configure(1,a.pipeline.generation(),3);
+    a.observed_session=1; a.observed_width=960; a.observed_height=600;
+    const auto initial_events=a.events;
+    const auto acquired=std::chrono::steady_clock::now();
+    unsigned sample=0;
+    auto stable_batch=[&](std::byte shade) {
+        for(unsigned i=0;i<4;++i) {
+            std::vector<std::byte> pixels(960*600*4,shade);
+            FrameMetadata metadata{1,++a.sequence,acquired+std::chrono::milliseconds(100*sample++),960,600,960*4,
+                PixelFormat::bgra8,ColorSpace::srgb_sdr,{}};
+            a.accept(Frame::copy(metadata,pixels));
+        }
+    };
+    stable_batch(std::byte{30});
+    {
+        std::unique_lock lock(state->mutex);
+        require(state->changed.wait_for(lock,std::chrono::seconds(5),[&]{return state->started==1;}),"Three-region provider did not start");
+    }
+    require(a.events==initial_events+3,"OCR-enabled first batch did not admit all three regions");
+    // No worker gate is opened. A new eligible batch must still fit the crop
+    // ledger: retaining even one old pipeline crop prevents three-slot admission.
+    stable_batch(std::byte{200});
+    require(a.events==initial_events+6,"OCR integration retained a pipeline crop across the next batch");
+    for(std::size_t i=0;i<3;++i) {
+        const auto region=a.ocr->region_state(i);
+        require(region.phase==OcrPhase::pending && region.identity.sequence_id==a.sequence,"Three-region latest identities did not advance together");
+        require(a.thumbnails[i].sequence==a.sequence,"Stable preview did not copy the newest three-region batch");
+    }
+    require(a.ocr->image_bytes_in_use()>0 && a.ocr->image_bytes_in_use()<=4*800*100,"OCR grayscale bound exceeded across replacement");
+    a.mode=Mode::regions; a.config.regions.clear(); a.clear_outputs(); a.ocr->request_shutdown();
+    pump_until([&]{return a.ocr->shutdown_complete();});
+    a.ocr.reset();
+    std::cout<<"Generated OCR-enabled three-region pipeline test passed; stable_batches=2 no retained pipeline crops"<<std::endl;
+}
+void ocr_self_test(App& a) {
+    auto state=std::make_shared<FakeOcrState>();
+    a.ocr=std::make_unique<OcrScheduler>([state]{return std::make_unique<UiFakeProvider>(state);});
+    configure_demo_regions(a);
+    auto submit=[&] {
+        auto frame=a.demo_frame();
+        std::vector<RegionUpdate> batch;
+        batch.push_back({0,a.pipeline.generation(),{80,420,800,100},crop_frame(*frame,{80,420,800,100})});
+        a.ocr->submit(std::move(batch)); a.sync_ocr_text();
+    };
+    auto await_started=[&](unsigned count) {
+        std::unique_lock lock(state->mutex);
+        require(state->changed.wait_for(lock,std::chrono::seconds(5),[&]{return state->started>=count;}),"Fake provider did not start");
+    };
+    auto complete=[&](std::string text,OcrStatus status=OcrStatus::success) {
+        { std::lock_guard lock(state->mutex); state->text=std::move(text); state->status=status; ++state->permits; }
+        state->changed.notify_all();
+        pump_until([&]{a.service_ocr();return a.ocr->region_state(0).phase==OcrPhase::terminal;});
+    };
+    submit(); await_started(1);
+    require(control_text(a.source_text[0]).empty() && a.ocr_status(0)==L"OCR i\u015fleniyor","Pending UI state missing");
+    complete("First line\nSecond line");
+    require(control_text(a.source_text[0])==L"First line\r\nSecond line","Multiline source text missing");
+    submit(); await_started(2);
+    require(control_text(a.source_text[0]).empty(),"Pending update displayed obsolete text");
+    complete("First line\nSecond line");
+    require(!control_text(a.source_text[0]).empty(),"Deduplicated result did not restore current text");
+    submit(); await_started(3); complete("");
+    require(control_text(a.source_text[0]).empty() && a.ocr_status(0)==L"Metin bulunamad\u0131","Empty success did not clear UI");
+    submit(); await_started(4); complete("",OcrStatus::unavailable);
+    require(control_text(a.source_text[0]).empty() && a.ocr_status(0)==L"OCR motoru veya modeli kullan\u0131lam\u0131yor","Safe failure state missing");
+    submit(); await_started(5);
+    a.key('R');
+    require(control_text(a.source_text[0]).empty() && a.mode==Mode::regions,"R did not invalidate OCR");
+    pump_until([&]{a.service_ocr(); return a.ocr->image_bytes_in_use()==0;});
+    require(control_text(a.source_text[0]).empty(),"Cancelled obsolete completion reached UI");
+    configure_demo_regions(a);
+    submit(); await_started(6);
+    {std::lock_guard lock(state->mutex);state->hold_cleanup=true;}
+    // Mirror callback fatal cleanup while a configured run is active. Polling
+    // and paint must never query the now-reset scheduler's removed regions.
+    a.clear_outputs(); a.fatal_error=L"Synthetic UI failure";
+    a.sync_ocr_text(); a.service_ocr();
+    require(a.ocr_status(0)==L"OCR durduruldu","Fatal state queried invalidated OCR regions");
+    InvalidateRect(a.window,nullptr,FALSE); UpdateWindow(a.window);
+    require(control_text(a.source_text[0]).empty(),"Fatal cleanup retained source text");
+    // Esc from a focused read-only edit must enter the same asynchronous close.
+    SetFocus(a.source_text[0]); SendMessageW(a.source_text[0],WM_KEYDOWN,VK_ESCAPE,0);
+    require(a.closing && IsWindow(a.window),"Close destroyed a still-owned OCR worker");
+    require(SendMessageW(a.window,WM_NULL,0,0)==0,"Closing window stopped processing messages");
+    {std::lock_guard lock(state->mutex);state->release_cleanup=true;}
+    state->changed.notify_all();
+    pump_until([&]{a.service_ocr();return !IsWindow(a.window);});
+    require(a.ocr->shutdown_complete(),"UI destroyed before worker cleanup completed");
+    std::cout<<"Generated fake-provider OCR UI self-test passed; no real engine or WGC; calls=6"<<std::endl;
+}
+void engine_demo_test(App& a) {
+    require(a.ocr!=nullptr,"Generated engine UI test requires both explicit OCR paths");
+    configure_demo_regions(a);
+    require(SetTimer(a.window,1,30,nullptr)!=0,"Demo timer creation failed");
+    const auto initial_events=a.events;
+    pump_until([&]{return a.events>initial_events;});
+    // Freeze source generation after the first submitted fixture; a slow but
+    // valid engine must not race the interactive demo's later subtitle changes.
+    KillTimer(a.window,1);
+    pump_until([&]{a.service_ocr();return a.ocr->region_state(0).phase==OcrPhase::terminal;});
+    const auto result=a.ocr->region_state(0);
+    require(result.status==OcrStatus::success,"Generated engine UI recognition failed");
+    require(result.text_utf8=="Welcome to the adventure.\nFind the hidden key.","Generated engine UI text mismatch");
+    require(control_text(a.source_text[0])==L"Welcome to the adventure.\r\nFind the hidden key.","Generated engine result missing from multiline UI");
+    require(!a.live_thumbnails[0].pixels.empty() && !a.thumbnails[0].pixels.empty(),"Generated engine test lost independent preview cards");
+    std::cout<<"Generated real-engine OCR UI test passed; exact_match=1 regions=1 no WGC; not game accuracy evidence"<<std::endl;
+    a.begin_close(); pump_until([&]{a.service_ocr();return !IsWindow(a.window);});
+    require(a.ocr->shutdown_complete(),"Generated engine UI close did not finish cleanup");
+}
 }
 int main(int argc,char** argv) {
     try {
-        bool demo=false,self=false,run=false;DWORD pid=0;std::uintptr_t hwnd=0;
-        for(int i=1;i<argc;++i){const std::string_view f=argv[i];if(f=="--help" && argc==2){std::cout<<"regions_debug --demo | --pid <chiaki.exe PID> [--hwnd <decimal HWND>] | --self-test --run\nC: content calibration; R: regions; drag then Enter; Backspace; Esc. No saved images/settings.\n";return 0;}if(f=="--demo"&&!demo)demo=true;else if(f=="--self-test"&&!self)self=true;else if(f=="--run"&&!run)run=true;else if((f=="--pid"&&!pid)||(f=="--hwnd"&&!hwnd)){if(++i>=argc)throw std::invalid_argument("Missing option value");const std::string_view value=argv[i];std::uint64_t n=0;const auto p=std::from_chars(value.data(),value.data()+value.size(),n);if(p.ec!=std::errc{}||p.ptr!=value.data()+value.size()||!n)throw std::invalid_argument("Invalid target number");if(f=="--pid"){if(n>MAXDWORD)throw std::invalid_argument("Invalid PID");pid=static_cast<DWORD>(n);}else hwnd=static_cast<std::uintptr_t>(n);}else throw std::invalid_argument("Unknown or repeated option");}
-        if(self!=run || (self&&(demo||pid||hwnd)) || (demo&&(pid||hwnd)) || (!demo&&!self&&!pid) || (hwnd&&!pid))throw std::invalid_argument("Use --demo, explicit --pid [--hwnd], or --self-test --run");
-        Runtime runtime;App app;app.demo=demo||self;
+        int wide_count=0;
+        auto wide_values=CommandLineToArgvW(GetCommandLineW(),&wide_count);
+        struct ArgumentsGuard { LPWSTR* values; ~ArgumentsGuard(){if(values) LocalFree(values);} } arguments_guard{wide_values};
+        if(!wide_values || wide_count!=argc) throw std::runtime_error("Command line parsing failed");
+        std::filesystem::path ocr_executable,ocr_tessdata;
+        bool demo=false,self=false,engine_test=false,run=false;DWORD pid=0;std::uintptr_t hwnd=0;
+        for(int i=1;i<argc;++i) {
+            const std::string_view f=argv[i];
+            if(f=="--help" && argc==2) {
+                std::cout<<"regions_debug --demo | --pid <chiaki.exe PID> [--hwnd <decimal HWND>] | --self-test --run\n"
+                    "Generated real-engine UI check: --demo-ocr-test --run with both OCR paths. No capture.\n"
+                    "Optional OCR: --ocr-executable <absolute-local-exe> --ocr-tessdata <absolute-local-directory>\n"
+                    "Requires an OCR-enabled build and an explicitly verified engine/model. No engine discovery.\n"
+                    "C: content calibration; R: regions; drag then Enter; Backspace; Esc. No saved images/settings.\n";
+                return 0;
+            }
+            if(f=="--demo"&&!demo) demo=true;
+            else if(f=="--self-test"&&!self) self=true;
+            else if(f=="--demo-ocr-test"&&!engine_test) engine_test=true;
+            else if(f=="--run"&&!run) run=true;
+            else if(f=="--ocr-executable" || f=="--ocr-tessdata") {
+#ifndef COMPANION_REGIONS_OCR
+                throw std::invalid_argument("OCR is disabled in this build");
+#else
+                auto& path=f=="--ocr-executable"?ocr_executable:ocr_tessdata;
+                if(!path.empty()) throw std::invalid_argument("Unknown or repeated option");
+                if(++i>=argc || !*wide_values[i]) throw std::invalid_argument("Missing OCR path");
+                path=wide_values[i];
+#endif
+            }
+            else if((f=="--pid"&&!pid)||(f=="--hwnd"&&!hwnd)) {
+                if(++i>=argc) throw std::invalid_argument("Missing option value");
+                const std::string_view value=argv[i]; std::uint64_t n=0;
+                const auto p=std::from_chars(value.data(),value.data()+value.size(),n);
+                if(p.ec!=std::errc{}||p.ptr!=value.data()+value.size()||!n) throw std::invalid_argument("Invalid target number");
+                if(f=="--pid") { if(n>MAXDWORD) throw std::invalid_argument("Invalid PID"); pid=static_cast<DWORD>(n); }
+                else hwnd=static_cast<std::uintptr_t>(n);
+            } else throw std::invalid_argument("Unknown or repeated option");
+        }
+        if(ocr_executable.empty()!=ocr_tessdata.empty()) throw std::invalid_argument("Both OCR paths are required together");
+        auto absolute_local=[](const std::filesystem::path& path) {
+            const auto& value=path.native();
+            return path.is_absolute() && value.size()>=3 && value[1]==L':' &&
+                ((value[0]>=L'A' && value[0]<=L'Z') || (value[0]>=L'a' && value[0]<=L'z')) && (value[2]==L'\\' || value[2]==L'/');
+        };
+        if(!ocr_executable.empty() && (!absolute_local(ocr_executable) || !absolute_local(ocr_tessdata)))
+            throw std::invalid_argument("OCR paths must be absolute local paths");
+        if(self && !ocr_executable.empty()) throw std::invalid_argument("Self-test uses a fake provider; real engine paths are not accepted");
+        if((self||engine_test)!=run || (self&&engine_test) || ((self||engine_test)&&(demo||pid||hwnd)) || (demo&&(pid||hwnd)) || (!demo&&!self&&!engine_test&&!pid) || (hwnd&&!pid))throw std::invalid_argument("Use --demo, explicit --pid [--hwnd], or --self-test --run");
+        if(engine_test && ocr_executable.empty()) throw std::invalid_argument("Generated engine UI test requires both explicit OCR paths");
+        Runtime runtime;App app;app.demo=demo||self||engine_test;
+#ifdef COMPANION_REGIONS_OCR
+        if(!ocr_executable.empty()) {
+            companion::windows::TesseractCliOptions options{ocr_executable,ocr_tessdata};
+            app.ocr=std::make_unique<OcrScheduler>([options] { return std::make_unique<companion::windows::TesseractCliProvider>(options); });
+        }
+#endif
         if(!app.demo){const auto target=verify_target(pid,hwnd);runtime.result=RoInitialize(RO_INIT_MULTITHREADED);if(FAILED(runtime.result))throw std::runtime_error("WinRT initialization failed");app.source=std::make_unique<companion::windows::WindowCaptureSource>(reinterpret_cast<std::uintptr_t>(target),companion::windows::CaptureBounds{},pid);app.source->start();}
         WNDCLASSW wc{};wc.lpfnWndProc=procedure;wc.hInstance=GetModuleHandleW(nullptr);wc.lpszClassName=L"CompanionRegionsDebugM3";wc.hCursor=LoadCursorW(nullptr,MAKEINTRESOURCEW(32515));if(!RegisterClassW(&wc))throw std::runtime_error("Window class registration failed");
         if(!CreateWindowW(wc.lpszClassName,L"Oyun \u00c7eviri Yard\u0131mc\u0131s\u0131 - B\u00f6lge Se\u00e7imi",WS_OVERLAPPEDWINDOW,CW_USEDEFAULT,CW_USEDEFAULT,1080,850,nullptr,nullptr,wc.hInstance,&app))throw std::runtime_error("Window creation failed");
         ShowWindow(app.window,SW_SHOW);UpdateWindow(app.window);
-        if(self){self_test(app);DestroyWindow(app.window);return 0;}
+        if(self){self_test(app);three_region_ocr_test(app);ocr_self_test(app);return 0;}
+        if(engine_test){engine_demo_test(app);return 0;}
         if(!SetTimer(app.window,1,30,nullptr))throw std::runtime_error("Timer creation failed");
         MSG msg{};int status;while((status=GetMessageW(&msg,nullptr,0,0))>0){TranslateMessage(&msg);DispatchMessageW(&msg);}if(status<0)throw std::runtime_error("Message loop failed");return 0;
     }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}

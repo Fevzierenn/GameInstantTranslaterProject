@@ -88,7 +88,7 @@ It is excluded from CTest and passed in Debug/Release. See [the M3 plan](docs/m3
 
 ## Local OCR Integration Fixtures
 
-The portable OCR scheduler and optional Windows CLI provider are implemented. An isolated verified Tesseract 5.5.3 bundle and pinned English model passed generated line/block/blank fixtures; no game-screen OCR or UI text integration is claimed. Dependencies stay under ignored `build/ocr-dependencies/` and are absent from a fresh checkout. See [engine provenance and results](docs/ocr-engine-verification.md).
+The portable OCR scheduler and optional Windows CLI provider are implemented. An isolated verified Tesseract 5.5.3 bundle and pinned English model passed generated line/block/blank fixtures; source-text/status UI integration is verified on generated demo content; game-screen OCR remains unverified. Dependencies stay under ignored `build/ocr-dependencies/` and are absent from a fresh checkout. See [engine provenance and results](docs/ocr-engine-verification.md).
 
 ```powershell
 cmake --preset release -DCOMPANION_BUILD_WINDOWS_OCR=ON
@@ -100,6 +100,14 @@ $ocrModels = (Resolve-Path .\build\ocr-dependencies\tesseract-5.5.3\tessdata).Pa
 ```
 
 `--run` and explicit absolute paths are required; `--help` and ordinary CTest never launch the real engine. OCR defaults OFF in new CMake configurations and is independent of the capture option. The fixture harness renders only offscreen generated text, exports no images and prints safe status/count/duration fields. Provider invocation durations are not end-to-end translation latency.
+
+To show OCR source text in the region demo, use the same explicit verified paths:
+
+```powershell
+.\build\release\regions_debug.exe --demo --ocr-executable $ocrExecutable --ocr-tessdata $ocrModels
+```
+
+Each region shows Turkish OCR status and selectable read-only source text. Pending work clears older text; reconfiguration invalidates prior results. Esc closes through asynchronous worker cleanup. See [UI verification and explicit generated tests](docs/ocr-ui-verification.md). Live game trials require a confirmed target; Turkish translation is not implemented.
 
 ## Layout and Contracts
 

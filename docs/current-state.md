@@ -1,6 +1,6 @@
 # Session Handoff
 
-Checkpoint: 2026-10-28. OCR steps 1-3 are implemented and verified: portable scheduler, Windows CLI adapter and real-engine generated fixtures. Steps 1/2 are committed in `0cf9178`; the step 3 local checkpoint includes this handoff. The user authorized local commits and explicitly deferred push; no remote is configured. Architecture was routed to Astra; implementation, testing and independent review to Sol (routing is not runtime attestation). Read this handoff first and replace stale state rather than append transcripts. Never record secrets.
+Checkpoint: 2026-10-28. OCR steps 1-4 are implemented and verified on generated content, including source-text/status UI integration. Earlier local checkpoints: `0cf9178` (steps 1/2), `7261b08` (step 3). This UI checkpoint includes the updated handoff. Local commits are authorized; push remains explicitly deferred and no remote is configured. Astra architecture and Sol implementation/review routing is not runtime identity attestation. Read this handoff first; never record secrets.
 
 ## Accepted Direction
 
@@ -18,9 +18,11 @@ Windows-first Turkish PS5 translation; mobile later. Preserve TV/controller game
 
 ## Exact Next Step
 
-Propose step 4 of [the existing plan](ocr-plan.md): integrate Turkish OCR status/source text into the existing region UI using explicit engine paths, preserve independent live/stable cards and responsive shutdown, and verify on generated demo content before live capture. This next UI milestone is not yet authorized. Reuse the existing verified engine, scheduler and adapter; do not repeat supply research or account setup. The user offered an active console screen when needed; this was not used and does not identify a confirmed future capture target.
+Step 4 is complete; [UI verification](ocr-ui-verification.md) records coordinator Debug/Release CTest 29/29 each, capture-only Debug 19/19 and capture-OFF/OCR-ON Debug 9/9. Explicit fake-provider UI tests and pinned real-engine generated UI checks passed in both Debug/Release; exact text reached the multiline control and async close completed. Independent review found no remaining verified actionable issue. UI accepts paired `--ocr-executable` / `--ocr-tessdata` paths; no flags leaves OCR disabled.
 
-UI integration, live-game OCR, translation and mobile remain unimplemented/unverified. Core shutdown is cooperative: callers request stop and await completion before UI-thread destruction; providers must bound startup, cancellation and destruction. Windows child/pipe cleanup is verified against controlled unresponsive children on a functioning local Windows subsystem, not an absolute guarantee under kernel/driver malfunction. Per-fixture observed provider durations are recorded separately and are not end-to-end latency or a general accuracy benchmark.
+Next: arrange a separately confirmed live PS5 target and manual region/OCR trial when the user is ready. Use the verified local runtime and existing UI; do not repeat engine supply or account setup. Confirm content/regions and observe source text before making recognition-quality or latency claims. The user's earlier offer to supply a console screen is not a current target confirmation. No live target was launched in step 4. Translation/mobile remain unimplemented; generated UI evidence does not establish game OCR accuracy, brief-subtitle behavior, controller continuity or end-to-end latency.
+
+Core shutdown remains cooperative; UI stops admission, invalidates work and services a cleanup timer until the worker completes. Windows cancellation guarantees assume a functioning local pipe/kernel subsystem. No new dependency installation, account change, game input or capture export occurred.
 
 The verified runtime is local/ignored at `build/ocr-dependencies/tesseract-5.5.3/` with `tesseract.exe`, matching DLLs and `tessdata/eng.traineddata`. Original archives, read-only MSI extraction utility and full local reports remain under `build/ocr-dependencies/`. No installer was executed, no registry/PATH/system install changed, and no payload is tracked. These ignored files are not protected by Git backups. Use `ocr_fixture_cli --run --executable <absolute-exe> --tessdata <absolute-directory>`; no automatic discovery. Ordinary CTest never launches the real engine.
 
