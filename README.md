@@ -123,6 +123,8 @@ Explicit `--ocr-subtitle-profile glyph_mask_v3` selects component preparation th
 
 [Future context requirements](docs/source-fidelity-plan.md) preserve whole observations, chronology and provenance, with separate bilingual checks for meaning, omissions, negation, names, numbers, conditions and tone. Context storage, scene detection and translation execution are not implemented; plausible context cannot certify or repair unknown OCR text.
 
+The [next detector/recognizer comparison](docs/text-detection-decision.md) is proposed, with explicit [supply pins and limits](docs/text-detector-supply.json). Its dependency-free [stage probe](tools/text_detector_probe.md) prepares local geometry jobs and scores independently produced artifacts; it performs no learned inference or installation. Model supply still requires authorization. Passing fake artifact tests is not OCR quality evidence.
+
 The opt-in [local corpus evaluator](tools/subtitle_quality.md) compares raw and production-native prepared pixels with the pinned engine, frozen local references, true CER/WER and separate negative counts. [Historical V2 corpus evidence](docs/subtitle-corpus-verification.md) reports eight prospective one-line exact prepared matches and one negative, while preserving the then-unresolved two-line failure. The later V3 results above record its correction. This is a small same-video still comparison, not general accuracy or event coverage.
 
 ## Optional Local Video Validation

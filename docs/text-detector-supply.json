@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "status": "proposed_requires_install_authorization",
+  "purpose": "Isolated local CPU comparison only; no native integration or translation",
+  "observed_host": {
+    "python": "3.14.7",
+    "platform": "win_amd64",
+    "abi": "cp314",
+    "free_threaded": false
+  },
+  "proposed_root": "build/ocr-candidates/ppocrv5",
+  "supply_policy": {
+    "project_local_environment_only": true,
+    "global_install_or_path_change": false,
+    "wheel_only": true,
+    "maximum_download_bytes": 268435456,
+    "top_level_pins_only": true,
+    "transitive_lock_status": "unresolved_before_authorized_supply",
+    "before_execution": "Resolve and record every dependency wheel/version/hash and license; fail on unavailable compatible wheels or exceeded cap. Verify explicit model bytes before importing/running the candidate. No automatic model fallback/download during inference.",
+    "maximum_disk_bytes": 1073741824
+  },
+  "artifacts": [
+    {
+      "id": "rapidocr",
+      "version": "3.10.0",
+      "file": "rapidocr-3.10.0-py3-none-any.whl",
+      "sha256": "2fc34e26cd0f48514804a94f8832283039c7334076bff60768b1fed9ad068050",
+      "source": "https://pypi.org/project/rapidocr/3.10.0/",
+      "license_declared": "Apache-2.0"
+    },
+    {
+      "id": "onnxruntime_cpu",
+      "version": "1.31.1",
+      "file": "onnxruntime-1.31.1-cp314-cp314-win_amd64.whl",
+      "sha256": "0a3998e18cb667ef54287556bd62291a788ed235723dd90c83b2294b24e71d81",
+      "source": "https://pypi.org/project/onnxruntime/1.31.1/",
+      "license_declared": "MIT"
+    },
+    {
+      "id": "text_detector",
+      "version": "RapidAI model route v3.10.0 / PP-OCRv5 mobile",
+      "file": "ch_PP-OCRv5_det_mobile.onnx",
+      "sha256": "4d97c44a20d30a81aad087d6a396b08f786c4635742afc391f6621f5c6ae78ae",
+      "source": "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv5/det/ch_PP-OCRv5_det_mobile.onnx",
+      "hash_source": "https://raw.githubusercontent.com/RapidAI/RapidOCR/v3.10.0/python/rapidocr/default_models.yaml",
+      "license_status": "Verify actual weight/package notices during authorized supply; repository license alone is insufficient"
+    },
+    {
+      "id": "english_recognizer",
+      "version": "RapidAI model route v3.10.0 / PP-OCRv5 English mobile",
+      "file": "en_PP-OCRv5_rec_mobile.onnx",
+      "sha256": "c3461add59bb4323ecba96a492ab75e06dda42467c9e3d0c18db5d1d21924be8",
+      "source": "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv5/rec/en_PP-OCRv5_rec_mobile.onnx",
+      "hash_source": "https://raw.githubusercontent.com/RapidAI/RapidOCR/v3.10.0/python/rapidocr/default_models.yaml",
+      "license_status": "Verify actual weight/package notices during authorized supply; repository license alone is insufficient"
+    }
+  ],
+  "not_yet_verified": [
+    "Complete transitive wheel compatibility and footprint",
+    "Downloaded bytes and runtime imports",
+    "Actual model tensor shapes, normalization and character dictionary compatibility",
+    "Enforced process ceilings, timing and resource use",
+    "Recognition/detection quality on this project's corpus"
+  ]
+}
