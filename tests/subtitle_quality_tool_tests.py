@@ -188,6 +188,34 @@ class SubprocessTests(unittest.TestCase):
 
 @unittest.skipUnless(os.environ.get("COMPANION_QUALITY_PREPARER"), "opt-in native preparer not selected")
 class NativePreparerTests(unittest.TestCase):
+    def test_explicit_mask_profile_punctuation_and_polarity_fallback(self):
+        preparer = os.environ["COMPANION_QUALITY_PREPARER"]
+        with tempfile.TemporaryDirectory(dir=ROOT / "build", prefix="quality-mask-tests-") as directory:
+            source, target = Path(directory) / "input.pgm", Path(directory) / "output.pgm"
+            pixels = bytearray(6000)
+            for row in range(20, 28):
+                for left in (35, 50):
+                    pixels[row * 100 + left:row * 100 + left + 3] = b"\xe6" * 3
+            pixels[27 * 100 + 44] = 200
+            pixels[24 * 100 + 41:24 * 100 + 44] = b"\xc8" * 3
+            source.write_bytes(b"P5\n100 60\n255\n" + pixels)
+            status = json.loads(quality.child([preparer, str(source), str(target), "--profile", "glyph_mask_v3"]))
+            self.assertTrue(status["candidate"])
+            output = target.read_bytes().split(b"\n", 3)[3]
+            self.assertEqual(output[(27 - status["y"]) * status["width"] + 44 - status["x"]], 55)
+            self.assertEqual(output[(24 - status["y"]) * status["width"] + 41 - status["x"]], 55)
+            self.assertEqual(output[0], 255)
+            target.unlink()
+            original = b"P5\n100 60\n255\n" + b"\xff" * 6000
+            source.write_bytes(original)
+            status = json.loads(quality.child([preparer, str(source), str(target), "--profile", "glyph_mask_v3"]))
+            self.assertFalse(status["candidate"])
+            self.assertEqual(target.read_bytes(), original)
+            target.unlink()
+            with self.assertRaises(quality.QualityError):
+                quality.child([preparer, str(source), str(target), "--profile", "unknown"])
+            self.assertFalse(target.exists())
+
     def test_candidate_fallback_limits_and_no_overwrite(self):
         preparer = os.environ["COMPANION_QUALITY_PREPARER"]
         with tempfile.TemporaryDirectory(dir=ROOT / "build", prefix="quality-native-tests-") as directory:

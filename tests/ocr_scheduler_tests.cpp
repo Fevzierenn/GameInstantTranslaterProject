@@ -1,4 +1,5 @@
 #include "companion/ocr.hpp"
+#include "companion/subtitle_preparation.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -135,6 +136,10 @@ public:
         auto result = std::move(c.replies.front());
         c.replies.erase(c.replies.begin());
         result.identity = input.identity;
+        // Deliberately forged provider metadata must never escape the scheduler.
+        result.preparation_profile = OcrPreparationProfile::glyph_mask_v3;
+        result.source_bounds = {9000, 9000, 9000, 9000};
+        result.prepared_bounds = PixelRegion{9999, 9999, 9999, 9999};
         return result;
     }
 private:
@@ -515,10 +520,91 @@ RegionUpdate glyph_fixture(std::uint64_t sequence) {
     return {0,11,{300,500,width,height},Frame::copy({7,sequence,{},width,height,width*4,
         PixelFormat::bgra8,ColorSpace::srgb_sdr,{}},pixels)};
 }
-void preparation_ownership_and_budget() {
+void mask_pixels_punctuation_and_guards() {
+    constexpr std::size_t width = 100, height = 70;
+    std::vector<std::uint8_t> gray(width * height, 30), visited(gray.size());
+    std::vector<std::size_t> stack(gray.size());
+    std::vector<SubtitleComponent> components(subtitle_component_capacity);
+    const auto rectangle = [&](std::size_t x, std::size_t y, std::size_t w, std::size_t h, std::uint8_t value) {
+        for (auto row = y; row < y + h; ++row) {
+            std::fill_n(gray.begin() + row * width + x, w, value);
+        }
+    };
+    const auto find = [&](SubtitlePreparationMode mode) {
+        return find_subtitle_bounds(gray, width, height, {visited, stack, components}, mode);
+    };
+    for (const auto y : {20U, 40U}) {
+        rectangle(35, y, 3, 8, 230); rectangle(50, y, 3, 8, 230);
+        rectangle(44, y + 7, 1, 1, 200); // Isolated period, one pixel.
+        rectangle(41, y + 4, 3, 1, 200); // Thin disconnected hyphen.
+        rectangle(51, y - 3, 1, 1, 200); // Disconnected dot above a glyph.
+    }
+    rectangle(60, 0, 1, height, 255); // Rejected edge scenery within padded union.
+    const auto result = find(SubtitlePreparationMode::glyph_mask_v3);
+    check(result.status == SubtitlePreparationStatus::candidate && result.line_count == 2,
+        "Mask preserves two-line localization with small punctuation excluded from anchoring");
+    std::vector<std::uint8_t> output(result.bounds.width * result.bounds.height, 77);
+    check(render_subtitle_candidate(gray, width, height, result, visited,
+        SubtitlePreparationMode::glyph_mask_v3, output), "Mask renderer accepts exact-sized owned output");
+    const auto rendered = [&](std::size_t x, std::size_t y) {
+        return output[(y - result.bounds.y) * result.bounds.width + x - result.bounds.x];
+    };
+    for (const auto y : {20U, 40U}) {
+        check(rendered(36, y + 4) == 25 && rendered(44, y + 7) == 55 &&
+            rendered(41, y + 4) == 55 && rendered(51, y - 3) == 55,
+            "Original grayscale survives inversion for glyphs, one-pixel periods, thin hyphens and dots in both lines");
+        check(rendered(34, y + 4) == 225 && rendered(33, y + 4) == 255 && rendered(60, y + 4) == 255,
+            "Fixed one-pixel original-gray halo preserves edge context and excludes distant rejected scenery");
+    }
+    const auto saved = output;
+    auto invalid = result; invalid.bounds.x = width;
+    check(!render_subtitle_candidate(gray, width, height, invalid, visited,
+        SubtitlePreparationMode::glyph_mask_v3, output) && output == saved,
+        "Invalid bounds do not partially write output");
+    check(!render_subtitle_candidate(gray, width, height, result, {},
+        SubtitlePreparationMode::glyph_mask_v3, output) && output == saved,
+        "Missing mask membership does not partially write output");
+    check(!render_subtitle_candidate(gray, width, height, result, visited,
+        SubtitlePreparationMode::glyph_mask_v3, std::span(output).first(output.size() - 1)) && output == saved,
+        "Wrong output extent does not partially write output");
+    check(!render_subtitle_candidate(gray, 0, height, result, visited,
+        SubtitlePreparationMode::glyph_mask_v3, output) && output == saved &&
+        !render_subtitle_candidate(gray, std::numeric_limits<std::size_t>::max(), 2, result, visited,
+        SubtitlePreparationMode::glyph_mask_v3, output) && output == saved,
+        "Zero and overflowing input dimensions do not write output");
+    const auto legacy = find(SubtitlePreparationMode::glyph_union_v2);
+    check(legacy.bounds.x == result.bounds.x && legacy.bounds.y == result.bounds.y &&
+        legacy.bounds.width == result.bounds.width && legacy.bounds.height == result.bounds.height,
+        "Mask membership does not change legacy component grouping or source-coordinate bounds");
+    check(render_subtitle_candidate(gray, width, height, legacy, {},
+        SubtitlePreparationMode::glyph_union_v2, output), "Legacy renderer needs no mask");
+    for (std::size_t y = 0; y < legacy.bounds.height; ++y) {
+        for (std::size_t x = 0; x < legacy.bounds.width; ++x) {
+            check(output[y * legacy.bounds.width + x] == gray[(y + legacy.bounds.y) * width + x + legacy.bounds.x],
+                "Legacy renderer retains original antialias and background pixels");
+        }
+    }
+    std::fill(gray.begin(), gray.end(), 255);
+    check(find(SubtitlePreparationMode::glyph_mask_v3).status == SubtitlePreparationStatus::no_candidate,
+        "Bright-majority full ROI conservatively preserves original pixels as fallback");
+    std::fill(gray.begin(), gray.end(), 30);
+    rectangle(20, 10, 60, 50, 255);
+    rectangle(30, 20, 13, 15, 0); rectangle(48, 20, 13, 15, 0);
+    rectangle(34, 25, 5, 5, 255); rectangle(52, 25, 5, 5, 255);
+    check(find(SubtitlePreparationMode::glyph_union_v2).status == SubtitlePreparationStatus::candidate &&
+        find(SubtitlePreparationMode::glyph_mask_v3).status == SubtitlePreparationStatus::no_candidate,
+        "Partial white backplate is rejected by selected-candidate polarity despite dark-majority full ROI");
+    std::fill(gray.begin(), gray.end(), 30); rectangle(40, 25, 1, 1, 255); rectangle(50, 25, 3, 1, 255);
+    check(find(SubtitlePreparationMode::glyph_mask_v3).status == SubtitlePreparationStatus::no_candidate,
+        "Tiny-only pixels do not manufacture a subtitle candidate");
+    check(find_subtitle_bounds(gray, width, height, {{}, stack, components},
+        SubtitlePreparationMode::glyph_mask_v3).status == SubtitlePreparationStatus::resource_limit,
+        "Mask mode validates full workspace before polarity early return");
+}
+void preparation_ownership_and_budget(OcrPreparationProfile profile = OcrPreparationProfile::glyph_union_v2) {
     FakeClock clock;
     auto c = std::make_shared<Control>(); c->retain = true;
-    auto options = clock.options(); options.preparation_profile = OcrPreparationProfile::glyph_union_v2;
+    auto options = clock.options(); options.preparation_profile = profile;
     std::size_t peak = 0, allocations = 0;
     OcrScheduler* observer = nullptr;
     options.before_image_allocation = [&](std::size_t) {
@@ -544,7 +630,10 @@ void preparation_ownership_and_budget() {
             for (std::size_t x = left; x < left + 3; ++x) { expected[y*34+x] = 255; }
         }
     }
-    check(call.pixels == expected, "Preparation copies selected original grayscale without rescaling or thresholding");
+    if (profile == OcrPreparationProfile::glyph_mask_v3) {
+        for (auto& value : expected) { value = 255 - value; }
+    }
+    check(call.pixels == expected, "Selected profile renders original grayscale or component membership without rescaling");
     check(allocations == 3 && peak == original_bytes * (2 + sizeof(std::size_t)) + component_bytes + prepared_bytes &&
         scheduler.image_bytes_in_use() == prepared_bytes,
         "Original, visited, index stack, components and output share ledger during preparation");
@@ -563,11 +652,43 @@ void preparation_ownership_and_budget() {
         "Workspace beyond shared 20 MiB budget fails without dispatch or leaked grayscale");
     shutdown(scheduler,c);
 }
-void preparation_allocation_failures() {
+void preparation_result_provenance() {
+    for (const auto profile : {OcrPreparationProfile::baseline, OcrPreparationProfile::glyph_union_v2,
+        OcrPreparationProfile::glyph_mask_v3}) {
+        FakeClock clock;
+        auto c = std::make_shared<Control>();
+        auto options = clock.options(); options.preparation_profile = profile;
+        OcrScheduler scheduler(factory(c), options); scheduler.configure(7, 11, 1);
+        Cleanup cleanup{c};
+        scheduler.submit({glyph_fixture(1)}); await([&] { return c->count() == 1; });
+        c->release(); const auto candidate = completion(scheduler).result;
+        const auto prepared = profile != OcrPreparationProfile::baseline;
+        check(candidate.preparation_profile == profile && candidate.source_bounds.x == 300 &&
+            candidate.source_bounds.y == 500 && candidate.source_bounds.width == 100 &&
+            candidate.source_bounds.height == 60 && candidate.prepared_bounds.has_value() == prepared &&
+            (!prepared || (candidate.prepared_bounds->x == 327 && candidate.prepared_bounds->y == 512 &&
+                candidate.prepared_bounds->width == 34 && candidate.prepared_bounds->height == 24)),
+            "Scheduler overwrites forged provider profile and candidate bounds using immutable input provenance");
+        const auto view = scheduler.region_state(0);
+        check(view.preparation_profile == profile && view.source_bounds.x == 300 &&
+            view.prepared_bounds.has_value() == prepared,
+            "Latest accepted region exposes actual preparation outcome in source coordinates");
+        scheduler.submit({update(2, 0, 11, 7, 100, 60)}); await([&] { return c->count() == 2; });
+        c->release(OcrStatus::process_failure);
+        const auto fallback = completion(scheduler).result;
+        const auto fallback_call = c->call(1);
+        check(fallback.preparation_profile == profile && !fallback.prepared_bounds &&
+            fallback.source_bounds.x == fallback_call.bounds.x && fallback.source_bounds.width == 100 &&
+            scheduler.region_state(0).preparation_profile == profile && !scheduler.region_state(0).prepared_bounds,
+            "Provider failure still reports authoritative raw or full-ROI fallback, never forged candidate geometry");
+        shutdown(scheduler, c);
+    }
+}
+void preparation_allocation_failures(OcrPreparationProfile profile = OcrPreparationProfile::glyph_union_v2) {
     for (std::size_t failure_stage = 1; failure_stage <= 3; ++failure_stage) {
         FakeClock clock;
         auto c = std::make_shared<Control>();
-        auto options = clock.options(); options.preparation_profile = OcrPreparationProfile::glyph_union_v2;
+        auto options = clock.options(); options.preparation_profile = profile;
         std::size_t stage = 0;
         options.before_image_allocation = [&](std::size_t) { if (++stage == failure_stage) { throw std::bad_alloc(); } };
         OcrScheduler scheduler(factory(c),options); scheduler.configure(7,11,1);
@@ -579,12 +700,12 @@ void preparation_allocation_failures() {
         shutdown(scheduler,c);
     }
 }
-void preparation_preserves_legacy_admission() {
+void preparation_preserves_legacy_admission(OcrPreparationProfile profile = OcrPreparationProfile::glyph_union_v2) {
     FakeClock clock;
     auto c = std::make_shared<Control>();
     auto options = clock.options();
     options.admission_policy = OcrAdmissionPolicy::stable_latest;
-    options.preparation_profile = OcrPreparationProfile::glyph_union_v2;
+    options.preparation_profile = profile;
     OcrScheduler scheduler(factory(c),options); scheduler.configure(7,11,1);
     Cleanup cleanup{c};
     scheduler.submit({glyph_fixture(1)}); await([&] { return c->count() == 1; });
@@ -662,8 +783,13 @@ int main() {
         owner_contract_and_cooperative_shutdown(); provider_startup_failure();
         subtitle_progress_and_fairness(); subtitle_freshness_and_deadline(); aggregate_budget_across_reset(true);
         posted_work_snapshot(false); posted_work_snapshot(true); extreme_clock_arithmetic();
+        mask_pixels_punctuation_and_guards();
         preparation_ownership_and_budget(); preparation_allocation_failures();
         preparation_preserves_legacy_admission();
+        preparation_ownership_and_budget(OcrPreparationProfile::glyph_mask_v3);
+        preparation_allocation_failures(OcrPreparationProfile::glyph_mask_v3);
+        preparation_preserves_legacy_admission(OcrPreparationProfile::glyph_mask_v3);
+        preparation_result_provenance();
     } catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
     std::cout << "OCR scheduler deterministic fake-provider tests passed\n";
 }

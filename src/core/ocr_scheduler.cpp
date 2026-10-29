@@ -198,6 +198,9 @@ struct OcrScheduler::State {
             } catch (const std::bad_alloc&) { result = {input.identity, OcrStatus::resource_limit, {}}; }
             catch (...) { result = {input.identity, OcrStatus::process_failure, {}}; }
             result.acquired_at = input.acquired_at;
+            result.preparation_profile = options.preparation_profile;
+            result.source_bounds = input.source_bounds;
+            result.prepared_bounds = input.prepared_bounds;
             // Release images before publishing; results never own image storage.
             input.image.reset();
             {
@@ -326,7 +329,10 @@ void OcrScheduler::submit(std::vector<RegionUpdate>&& batch) {
         }
         std::optional<PixelRegion> prepared_bounds;
         auto recognition_width = m.width, recognition_height = m.height;
-        if (s.options.preparation_profile == OcrPreparationProfile::glyph_union_v2) {
+        if (s.options.preparation_profile == OcrPreparationProfile::glyph_union_v2 ||
+            s.options.preparation_profile == OcrPreparationProfile::glyph_mask_v3) {
+            const auto mode = s.options.preparation_profile == OcrPreparationProfile::glyph_mask_v3
+                ? SubtitlePreparationMode::glyph_mask_v3 : SubtitlePreparationMode::glyph_union_v2;
             constexpr auto component_bytes = subtitle_component_capacity * sizeof(SubtitleComponent);
             constexpr auto per_pixel_scratch = sizeof(std::uint8_t) + sizeof(std::size_t);
             if (size > (OcrSchedulerOptions::image_budget - component_bytes) / per_pixel_scratch) {
@@ -341,7 +347,7 @@ void OcrScheduler::submit(std::vector<RegionUpdate>&& batch) {
                 std::unique_ptr<std::size_t[]> stack(new std::size_t[size]);
                 std::unique_ptr<SubtitleComponent[]> components(new SubtitleComponent[subtitle_component_capacity]);
                 const auto preparation = find_subtitle_bounds(image->pixels(), m.width, m.height,
-                    {{visited.get(), size}, {stack.get(), size}, {components.get(), subtitle_component_capacity}});
+                    {{visited.get(), size}, {stack.get(), size}, {components.get(), subtitle_component_capacity}}, mode);
                 if (preparation.status == SubtitlePreparationStatus::resource_limit) {
                     failure(OcrStatus::resource_limit); continue;
                 }
@@ -358,9 +364,9 @@ void OcrScheduler::submit(std::vector<RegionUpdate>&& batch) {
                     }
                     auto prepared = allocate_image(bounds.width * bounds.height);
                     if (!prepared) { failure(OcrStatus::resource_limit); continue; }
-                    for (std::size_t y = 0; y < bounds.height; ++y) {
-                        std::copy_n(image->pixels().begin() + (bounds.y + y) * m.width + bounds.x,
-                            bounds.width, prepared->pixels_.begin() + y * bounds.width);
+                    if (!render_subtitle_candidate(image->pixels(), m.width, m.height, preparation,
+                        {visited.get(), size}, mode, prepared->pixels_)) {
+                        failure(OcrStatus::invalid_input); continue;
                     }
                     prepared_bounds = PixelRegion{update.source_bounds.x + bounds.x,
                         update.source_bounds.y + bounds.y, bounds.width, bounds.height};
@@ -401,6 +407,9 @@ std::optional<OcrCompletion> OcrScheduler::poll() {
     region.view = {result.identity, OcrPhase::terminal, result.status, result.text_utf8, {}, {}, {}, false};
     region.view.acquired_at = result.acquired_at;
     region.view.sample_age = result.sample_age;
+    region.view.preparation_profile = result.preparation_profile;
+    region.view.source_bounds = result.source_bounds;
+    region.view.prepared_bounds = result.prepared_bounds;
     if (s.subtitle() && result.status == OcrStatus::success) {
         region.view.display_expires_at = saturated_after(result.acquired_at, s.options.display_ttl);
     }

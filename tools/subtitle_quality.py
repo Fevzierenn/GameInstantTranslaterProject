@@ -244,7 +244,8 @@ def aggregate(cases, rows):
     return result
 
 
-def evaluate(manifest, manifest_hash, preparer, output):
+def evaluate(manifest, manifest_hash, preparer, output, profile="glyph_union_v2"):
+    require(profile in ("glyph_union_v2", "glyph_mask_v3"), "preparation_profile")
     directory, provenance = pinned_engine()
     require(preparer.is_file(), "missing_native_preparer")
     # Exclusive new run directory preserves past results and the frozen manifest.
@@ -253,7 +254,7 @@ def evaluate(manifest, manifest_hash, preparer, output):
                        "native_source_sha256": sha256(ROOT / "src/core/subtitle_preparation.cpp"),
                        "native_helper_source_sha256": sha256(ROOT / "tools/subtitle_quality_prepare.cpp"),
                        "evaluator_sha256": sha256(Path(__file__)), "psm": 6, "language": "eng",
-                       "normalization": NORMALIZATION, "roi": manifest["roi"]})
+                       "normalization": NORMALIZATION, "roi": manifest["roi"], "preparation_profile": profile})
     variants = {"raw": [], "prepared": []}
     for index, case in enumerate(manifest["cases"]):
         # Numeric filenames prevent a case label from becoming a filesystem path.
@@ -262,7 +263,7 @@ def evaluate(manifest, manifest_hash, preparer, output):
         raw.write_bytes(raw_pgm(case["_image"], manifest["roi"], case["image_sha256"]))
         preparation = None
         try:
-            preparation = json.loads(child([str(preparer), str(raw), str(prepared)]))
+            preparation = json.loads(child([str(preparer), str(raw), str(prepared), "--profile", profile]))
             require(type(preparation.get("candidate")) is bool, "preparer_response")
         except (QualityError, subprocess.TimeoutExpired, ValueError):
             preparation = None
@@ -302,13 +303,14 @@ def main():
     parser.add_argument("--manifest", required=True)
     parser.add_argument("--run", action="store_true", help="Explicitly run pinned OCR on local stills.")
     parser.add_argument("--native-preparer")
+    parser.add_argument("--preparation-profile", choices=("glyph_union_v2", "glyph_mask_v3"), default="glyph_union_v2")
     parser.add_argument("--output")
     args = parser.parse_args()
     try:
         manifest, manifest_hash = load_manifest(args.manifest)
         if args.run:
             require(args.native_preparer is not None and args.output is not None, "missing_run_arguments")
-            result = evaluate(manifest, manifest_hash, local_path(args.native_preparer), local_path(args.output))
+            result = evaluate(manifest, manifest_hash, local_path(args.native_preparer), local_path(args.output), args.preparation_profile)
         else:
             result = {"validated_cases": len(manifest["cases"]), "manifest_sha256": manifest_hash,
                       "event_timing": "unavailable_stills_without_source_pts"}

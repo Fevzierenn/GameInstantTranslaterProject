@@ -29,3 +29,9 @@ TV gameplay and PS5 controller continuity remain blocking requirements. Existing
 ## Acceptance
 
 Follow [the quality plan](../subtitle-quality-plan.md). Deterministic tests must show progress under continuous newer frames, bounded fair scheduling, stale identity/age rejection, deadline cleanup, freshness expiry without new frames, brief/nonempty and empty transitions, and unchanged compatibility policy. Real-media results are evaluated independently; passing scheduler tests cannot establish OCR quality.
+
+## Source Fidelity Addendum, 2026-10-30
+
+[Implemented, experimental] Explicit `glyph_mask_v3` reuses the bounded component/line selection with eligible tiny-component membership and inverted original grayscale in a fixed1px neighborhood clipped to the selected union. Strict bright-majority full/selected ROI guards and no-candidate results retain the unchanged full ROI. Baseline/V2 remain reproducible; shared ledger/worker/age rules remain intact. Profile and original/selected bounds are scheduler-authored result metadata. [Design](../source-fidelity-plan.md), [verification](../source-fidelity-verification.md).
+
+[Quality remains unverified for promotion] Retained natural cases and the unchanged white-backplate fixture improve, but post-freeze outlined text and text-free texture still fail. Fallback is not a negative detection result, temporal agreement is not correctness and no confirmed translation-input contract is established. Context/translation remains design-only; no new dependency or live trial is implied.

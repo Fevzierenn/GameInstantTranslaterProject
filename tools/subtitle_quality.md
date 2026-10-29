@@ -2,6 +2,8 @@
 
 This explicit offline tool compares the same fixed grayscale ROI as raw and
 native `glyph_union_v2` inputs using the existing pinned English Tesseract engine.
+`--preparation-profile glyph_mask_v3` explicitly selects the additional bounded
+component-mask experiment; omitting it preserves `glyph_union_v2`.
 It performs no capture, media decoding, download, upload, installation or translation.
 All manifests, media, references and generated artifacts must resolve under ignored
 `build/`. Existing files in a result directory are never overwritten. Keep private
@@ -21,6 +23,8 @@ python tests/subtitle_quality_tool_tests.py
 Remove-Item Env:COMPANION_QUALITY_PREPARER
 python tools/subtitle_quality.py --manifest build/quality-corpus/manifest-v2.json
 python tools/subtitle_quality.py --manifest build/quality-corpus/manifest-v2.json --run --native-preparer build/quality-corpus/subtitle_quality_prepare.exe --output build/quality-corpus/run-001
+# Explicit alternative; use a new ignored output directory for every run.
+python tools/subtitle_quality.py --manifest build/quality-corpus/manifest-v2.json --run --native-preparer build/quality-corpus/subtitle_quality_prepare.exe --preparation-profile glyph_mask_v3 --output build/source-fidelity/run-001
 ```
 
 The output directory must be new. Omit `--run` to validate without executing any
@@ -84,6 +88,19 @@ short-event duration/coverage, flicker, stale-display metric or PS5 claim follow
 The native helper calls production `find_subtitle_bounds`; `no_candidate` preserves
 the full ROI and resource/invalid input fails. It checks a standalone20MiB buffer
 bound (raw, scratch and worst-case crop), not the scheduler's shared live ledger.
+The helper accepts optional `--profile glyph_union_v2|glyph_mask_v3` after its
+input/output paths. Both paths call the production renderer. v3 preserves the
+existing localization/grouping bounds and records accepted threshold-connected
+pixel membership before grouping reuses component storage. It preserves inverted
+original grayscale in those pixels and a fixed one-pixel Chebyshev halo, clipped
+to the selected union; other pixels become white. Small interior components passing the same upper-size
+and dark-surround rules survive within selected bounds, including one-pixel
+punctuation, but never anchor or extend a line. Strictly more than half the pixels
+at grayscale180 or above in either the full ROI or the selected union causes
+unchanged full-ROI fallback. This is an unsupported-polarity guard, not a detector
+or a general completeness guarantee. No scaling, word correction, confidence,
+additional engine call or model change occurs. Recorded provenance includes the
+explicit preparation profile; a fallback remains original grayscale.
 The wrapper validates fixed BMP extent before reading and checks the exact image
 bytes again at scoring. Engine runtime/model files must match the existing pinned
 manifest. Helper binary/source hashes are provenance, not runtime attestation of

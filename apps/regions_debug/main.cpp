@@ -44,6 +44,7 @@ struct App {
     std::unique_ptr<SubtitlePresentation> subtitle_presentation;
     std::function<std::chrono::steady_clock::time_point()> presentation_now=[] { return std::chrono::steady_clock::now(); };
     bool closing=false, subtitle_mode=false;
+    OcrPreparationProfile preparation_profile=OcrPreparationProfile::baseline;
     bool subtitle_sampled=false;
     std::uint64_t subtitle_sequence=0, subtitle_seen_sequence=0;
     std::chrono::steady_clock::time_point subtitle_sample_time{};
@@ -479,7 +480,11 @@ struct App {
         text(12,87,L"Se\u00e7ilen altyaz\u0131 b\u00f6lgesi: "+std::to_wstring(config.regions.size())+L" / 3    |    "+(ocr?(subtitle_mode?L"Deneysel altyaz\u0131 OCR; do\u011frulanmam\u0131\u015f":L"OCR etkin (\u0130ngilizce)"):L"OCR kapal\u0131")+L"; \u00e7eviri hen\u00fcz uygulanmad\u0131.");
         text(12,109,fatal_error ? fatal_error : message);
         text(12,166,L"Enter: devam  |  C: oyun alan\u0131n\u0131 yeniden se\u00e7  |  R: b\u00f6lgeleri yenile  |  Backspace: son b\u00f6lgeyi sil  |  Esc: \u00e7\u0131k");
-        text(12,186,L"G\u00f6r\u00fcnt\u00fc="+std::to_wstring(observations)+L"  Kararl\u0131 de\u011fi\u015fim="+std::to_wstring(events)+L"  Son i\u015flem (\u00b5s)="+std::to_wstring(static_cast<unsigned long long>(processing_us)));
+        // Selection provenance only; this does not describe a later observation
+        // or the independently retained subtitle presentation sample.
+        const auto profile_label=preparation_profile==OcrPreparationProfile::glyph_mask_v3 ? L"  Se\u00e7ili deneysel profil: glyph_mask_v3" :
+            preparation_profile==OcrPreparationProfile::glyph_union_v2 ? L"  Se\u00e7ili deneysel profil: glyph_union_v2" : L"";
+        text(12,186,L"G\u00f6r\u00fcnt\u00fc="+std::to_wstring(observations)+L"  Kararl\u0131 de\u011fi\u015fim="+std::to_wstring(events)+L"  Son i\u015flem (\u00b5s)="+std::to_wstring(static_cast<unsigned long long>(processing_us))+profile_label);
         if(displayed()) {
             const auto& m=displayed()->metadata(); const auto v=viewport();
             // Frame rows may be padded; GDI expects tightly packed rows at this width.
@@ -963,6 +968,15 @@ void engine_demo_test(App& a) {
     pump_until([&]{a.service_ocr();return a.ocr->region_state(0).phase==OcrPhase::terminal;});
     const auto result=a.ocr->region_state(0);
     require(result.status==OcrStatus::success,"Generated engine UI recognition failed");
+    const auto source_bounds=a.calibrated_bounds(*a.preview).at(0);
+    require(result.preparation_profile==a.preparation_profile &&
+        result.source_bounds.x==source_bounds.x && result.source_bounds.y==source_bounds.y &&
+        result.source_bounds.width==source_bounds.width && result.source_bounds.height==source_bounds.height,
+        "Generated engine UI preparation provenance mismatch");
+    if(a.preparation_profile==OcrPreparationProfile::baseline)
+        require(!result.prepared_bounds,"Generated baseline UI result claimed a prepared candidate");
+    if(a.preparation_profile==OcrPreparationProfile::glyph_mask_v3)
+        require(!result.prepared_bounds,"Generated glyph mask UI fixture did not preserve its full ROI");
     require(result.text_utf8=="Welcome to the adventure.\nFind the hidden key.","Generated engine UI text mismatch");
     require(control_text(a.source_text[0])==L"Welcome to the adventure.\r\nFind the hidden key.","Generated engine result missing from multiline UI");
     if(a.subtitle_mode) {
@@ -1003,6 +1017,7 @@ int main(int argc,char** argv) {
         if(!wide_values || wide_count!=argc) throw std::runtime_error("Command line parsing failed");
         std::filesystem::path ocr_executable,ocr_tessdata;
         bool demo=false,self=false,engine_test=false,run=false,subtitle_mode=false,subtitle_prepare=false;DWORD pid=0;std::uintptr_t hwnd=0;
+        auto preparation_profile=OcrPreparationProfile::baseline;
         for(int i=1;i<argc;++i) {
             const std::string_view f=argv[i];
             if(f=="--help" && argc==2) {
@@ -1011,6 +1026,8 @@ int main(int argc,char** argv) {
                     "Optional OCR: --ocr-executable <absolute-local-exe> --ocr-tessdata <absolute-local-directory>\n"
                     "Experimental: --ocr-subtitle-mode (paired OCR paths required; sampled ROI, temporal agreement).\n"
                     "Optional --ocr-subtitle-prepare requires subtitle mode; experimental glyph_union_v2 for bright-on-dark 1080p.\n"
+                    "Or --ocr-subtitle-profile <glyph_union_v2|glyph_mask_v3>; explicit experimental profile, requires subtitle mode.\n"
+                    "Preparation selectors cannot repeat or combine; profiles do not establish text correctness.\n"
                     "Requires an OCR-enabled build and an explicitly verified engine/model. No engine discovery.\n"
                     "C: content calibration; R: regions; drag then Enter; Backspace; Esc. No saved images/settings.\n";
                 return 0;
@@ -1023,6 +1040,20 @@ int main(int argc,char** argv) {
 #ifndef COMPANION_REGIONS_OCR
                 throw std::invalid_argument("OCR is disabled in this build");
 #else
+                subtitle_prepare=true;
+                preparation_profile=OcrPreparationProfile::glyph_union_v2;
+#endif
+            }
+            else if(f=="--ocr-subtitle-profile") {
+#ifndef COMPANION_REGIONS_OCR
+                throw std::invalid_argument("OCR is disabled in this build");
+#else
+                if(subtitle_prepare) throw std::invalid_argument("Unknown or repeated option");
+                if(++i>=argc) throw std::invalid_argument("Missing subtitle profile");
+                const std::string_view value=argv[i];
+                if(value=="glyph_union_v2") preparation_profile=OcrPreparationProfile::glyph_union_v2;
+                else if(value=="glyph_mask_v3") preparation_profile=OcrPreparationProfile::glyph_mask_v3;
+                else throw std::invalid_argument("Unknown subtitle profile");
                 subtitle_prepare=true;
 #endif
             }
@@ -1065,18 +1096,21 @@ int main(int argc,char** argv) {
         if((self||engine_test)!=run || (self&&engine_test) || ((self||engine_test)&&(demo||pid||hwnd)) || (demo&&(pid||hwnd)) || (!demo&&!self&&!engine_test&&!pid) || (hwnd&&!pid))throw std::invalid_argument("Use --demo, explicit --pid [--hwnd], or --self-test --run");
         if(engine_test && ocr_executable.empty()) throw std::invalid_argument("Generated engine UI test requires both explicit OCR paths");
         if(subtitle_mode && ocr_executable.empty()) throw std::invalid_argument("Subtitle mode requires both explicit OCR paths");
-        Runtime runtime;App app;app.demo=demo||self||engine_test; app.subtitle_mode=subtitle_mode;
+        Runtime runtime;App app;app.demo=demo||self||engine_test; app.subtitle_mode=subtitle_mode; app.preparation_profile=preparation_profile;
 #ifdef COMPANION_REGIONS_OCR
         if(!ocr_executable.empty()) {
             companion::windows::TesseractCliOptions options{ocr_executable,ocr_tessdata};
             OcrSchedulerOptions scheduler_options;
-            if(subtitle_prepare) scheduler_options.preparation_profile=OcrPreparationProfile::glyph_union_v2;
+            scheduler_options.preparation_profile=preparation_profile;
             if(subtitle_mode) {
                 scheduler_options.admission_policy=OcrAdmissionPolicy::subtitle_latest_pending;
                 scheduler_options.max_recognition_age=std::chrono::milliseconds(1500);
                 scheduler_options.display_ttl=std::chrono::milliseconds(1500);
             }
             app.ocr=std::make_unique<OcrScheduler>([options] { return std::make_unique<companion::windows::TesseractCliProvider>(options); },scheduler_options);
+            std::cout<<"ocr_preparation="<<(preparation_profile==OcrPreparationProfile::glyph_mask_v3?"glyph_mask_v3":
+                preparation_profile==OcrPreparationProfile::glyph_union_v2?"glyph_union_v2":"baseline")
+                <<" admission="<<(subtitle_mode?"subtitle_latest_pending":"stable")<<" quality=unverified"<<std::endl;
         }
 #endif
         if(!app.demo){const auto target=verify_target(pid,hwnd);runtime.result=RoInitialize(RO_INIT_MULTITHREADED);if(FAILED(runtime.result))throw std::runtime_error("WinRT initialization failed");app.source=std::make_unique<companion::windows::WindowCaptureSource>(reinterpret_cast<std::uintptr_t>(target),companion::windows::CaptureBounds{},pid);app.source->start();}

@@ -25,7 +25,8 @@ void unite(Component& a, const Component& b) noexcept {
 }
 
 SubtitlePreparationResult find_subtitle_bounds(std::span<const std::uint8_t> gray,
-    std::size_t width, std::size_t height, SubtitlePreparationWorkspace workspace) noexcept {
+    std::size_t width, std::size_t height, SubtitlePreparationWorkspace workspace,
+    SubtitlePreparationMode mode) noexcept {
     if (!width || !height || width > std::numeric_limits<std::size_t>::max() / height
         || width * height != gray.size()) { return {}; }
     const auto count = gray.size();
@@ -36,6 +37,11 @@ SubtitlePreparationResult find_subtitle_bounds(std::span<const std::uint8_t> gra
     auto visited = workspace.visited.first(count);
     auto stack = workspace.stack.first(count);
     auto components = workspace.components.first(subtitle_component_capacity);
+    const bool masked = mode == SubtitlePreparationMode::glyph_mask_v3;
+    if (masked && std::count_if(gray.begin(), gray.end(), [](auto value) { return value >= 180; })
+        > static_cast<std::ptrdiff_t>(count / 2)) {
+        return {SubtitlePreparationStatus::no_candidate, {0, 0, width, height}, 0};
+    }
     std::fill(visited.begin(), visited.end(), std::uint8_t{0});
     std::size_t component_count = 0;
     for (std::size_t y = 0; y < height; ++y) {
@@ -70,7 +76,8 @@ SubtitlePreparationResult find_subtitle_bounds(std::span<const std::uint8_t> gra
             }
             const auto cw = c.right - c.left + 1, ch = c.bottom - c.top + 1;
             if (!c.left || c.right == width - 1 || !c.top || c.bottom == height - 1
-                || ch < 3 || ch > 36 || cw > 80 || queued < 3 || queued > 600) { continue; }
+                || ch > 36 || cw > 80 || queued > 600
+                || (!masked && (ch < 3 || queued < 3))) { continue; }
             const auto left = c.left < 3 ? 0 : c.left - 3;
             const auto top = c.top < 3 ? 0 : c.top - 3;
             const auto right = width - 1 - c.right < 3 ? width - 1 : c.right + 3;
@@ -85,6 +92,15 @@ SubtitlePreparationResult find_subtitle_bounds(std::span<const std::uint8_t> gra
                 if (yy == bottom) { break; }
             }
             if (dark * 2 < total) { continue; }
+            // Save pixel membership before grouping overwrites component slots.
+            // Every flood-fill index is still available in the reused stack.
+            if (masked) {
+                for (std::size_t i = 0; i < queued; ++i) { visited[stack[i]] = 2; }
+            }
+            // Preserve tiny punctuation in the mask without allowing it to
+            // anchor or extend a localized line. This also retains tiny scenery
+            // meeting the same pixel rules; it is not semantic classification.
+            if (ch < 3 || queued < 3) { continue; }
             if (component_count == components.size()) {
                 return {SubtitlePreparationStatus::resource_limit, {}, 0};
             }
@@ -158,7 +174,51 @@ SubtitlePreparationResult find_subtitle_bounds(std::span<const std::uint8_t> gra
     const auto top = selected.top < 8 ? 0 : selected.top - 8;
     const auto right = width - 1 - selected.right < 8 ? width - 1 : selected.right + 8;
     const auto bottom = height - 1 - selected.bottom < 8 ? height - 1 : selected.bottom + 8;
+    if (masked) {
+        std::size_t bright = 0;
+        for (auto y = top; y <= bottom; ++y) {
+            for (auto x = left; x <= right; ++x) { bright += gray[y * width + x] >= 180; }
+        }
+        if (bright > (right - left + 1) * (bottom - top + 1) / 2) {
+            return {SubtitlePreparationStatus::no_candidate, {0, 0, width, height}, 0};
+        }
+    }
     return {SubtitlePreparationStatus::candidate,
         {left, top, right - left + 1, bottom - top + 1}, partner_index == group_count ? 1u : 2u};
+}
+
+bool render_subtitle_candidate(std::span<const std::uint8_t> gray,
+    std::size_t width, std::size_t height, const SubtitlePreparationResult& preparation,
+    std::span<const std::uint8_t> membership, SubtitlePreparationMode mode,
+    std::span<std::uint8_t> output) noexcept {
+    const auto& bounds = preparation.bounds;
+    if (!width || !height || width > std::numeric_limits<std::size_t>::max() / height
+        || gray.size() != width * height || preparation.status != SubtitlePreparationStatus::candidate
+        || !bounds.width || !bounds.height || bounds.x >= width || bounds.y >= height
+        || bounds.width > width - bounds.x || bounds.height > height - bounds.y
+        || output.size() != bounds.width * bounds.height
+        || (mode == SubtitlePreparationMode::glyph_mask_v3 && membership.size() < gray.size())) { return false; }
+    for (std::size_t y = 0; y < bounds.height; ++y) {
+        for (std::size_t x = 0; x < bounds.width; ++x) {
+            const auto index = (bounds.y + y) * width + bounds.x + x;
+            if (mode == SubtitlePreparationMode::glyph_mask_v3) {
+                // Preserve original edge context within exactly one pixel of
+                // accepted components, without admitting distant scenery or
+                // allocating a second mask. The halo never extends the union.
+                const auto first_y = y ? bounds.y + y - 1 : bounds.y;
+                const auto last_y = y + 1 == bounds.height ? bounds.y + y : bounds.y + y + 1;
+                const auto first_x = x ? bounds.x + x - 1 : bounds.x;
+                const auto last_x = x + 1 == bounds.width ? bounds.x + x : bounds.x + x + 1;
+                bool retained = false;
+                for (auto yy = first_y; yy <= last_y; ++yy) {
+                    for (auto xx = first_x; xx <= last_x; ++xx) {
+                        retained = retained || membership[yy * width + xx] == 2;
+                    }
+                }
+                output[y * bounds.width + x] = retained ? 255 - gray[index] : 255;
+            } else { output[y * bounds.width + x] = gray[index]; }
+        }
+    }
+    return true;
 }
 }

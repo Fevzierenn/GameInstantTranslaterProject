@@ -1,4 +1,5 @@
 #include "companion/subtitle_preparation.hpp"
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -10,7 +11,12 @@
 // helper; it does not emulate or modify its algorithm or infer empty subtitles.
 int main(int argc, char** argv) {
     try {
-        if (argc != 3) { throw std::runtime_error("arguments"); }
+        auto mode = companion::SubtitlePreparationMode::glyph_union_v2;
+        if (argc == 5 && std::string(argv[3]) == "--profile") {
+            const std::string profile(argv[4]);
+            if (profile == "glyph_mask_v3") { mode = companion::SubtitlePreparationMode::glyph_mask_v3; }
+            else if (profile != "glyph_union_v2") { throw std::runtime_error("profile"); }
+        } else if (argc != 3) { throw std::runtime_error("arguments"); }
         if (std::filesystem::exists(argv[2])) { throw std::runtime_error("output_exists"); }
         std::ifstream input(argv[1], std::ios::binary);
         std::string magic;
@@ -34,7 +40,7 @@ int main(int argc, char** argv) {
         if (input.gcount() != static_cast<std::streamsize>(size) || input.peek() != std::char_traits<char>::eof()) {
             throw std::runtime_error("extent");
         }
-        const auto result = companion::find_subtitle_bounds(gray, width, height, {visited, stack, components});
+        const auto result = companion::find_subtitle_bounds(gray, width, height, {visited, stack, components}, mode);
         const bool candidate = result.status == companion::SubtitlePreparationStatus::candidate;
         if (!candidate && result.status != companion::SubtitlePreparationStatus::no_candidate) {
             throw std::runtime_error("preparation");
@@ -44,12 +50,15 @@ int main(int argc, char** argv) {
             bounds.width > width - bounds.x || bounds.height > height - bounds.y) {
             throw std::runtime_error("bounds");
         }
+        std::vector<std::uint8_t> rendered(bounds.width * bounds.height);
+        if (candidate) {
+            if (!companion::render_subtitle_candidate(gray, width, height, result, visited, mode, rendered)) {
+                throw std::runtime_error("render");
+            }
+        } else { std::copy(gray.begin(), gray.end(), rendered.begin()); }
         std::ofstream output(argv[2], std::ios::binary | std::ios::trunc);
         output << "P5\n" << bounds.width << ' ' << bounds.height << "\n255\n";
-        for (std::size_t row = 0; row < bounds.height; ++row) {
-            output.write(reinterpret_cast<const char*>(gray.data() + (bounds.y + row) * width + bounds.x),
-                static_cast<std::streamsize>(bounds.width));
-        }
+        output.write(reinterpret_cast<const char*>(rendered.data()), static_cast<std::streamsize>(rendered.size()));
         output.close();
         if (!output) { throw std::runtime_error("output"); }
         std::cout << "{\"candidate\":" << (candidate ? "true" : "false")

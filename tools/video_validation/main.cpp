@@ -17,6 +17,7 @@
 namespace {
 using namespace companion;
 using Clock = std::chrono::steady_clock;
+struct ProfileArgumentError {};
 struct Delivery {
     std::mutex mutex;
     FramePtr latest;
@@ -128,6 +129,7 @@ struct Counts {
     std::uint64_t accepted_age_ms_sum{}, accepted_age_ms_max{};
     std::uint64_t expected_exact{}, expected_samples{}, expected_tokens{}, matched_tokens{};
     std::uint64_t normalized_bytes{};
+    std::uint64_t success_raw{}, success_prepared_candidate{}, success_full_roi_fallback{};
 };
 // Presentation observations/transitions are deliberately separate from raw OCR
 // jobs and expected-text comparisons. These counters never measure event accuracy.
@@ -177,6 +179,12 @@ void poll(OcrScheduler& scheduler, Counts& counts, const std::optional<std::stri
                 const auto age=static_cast<std::uint64_t>(std::max<std::int64_t>(0,completion->result.sample_age.count()));
                 counts.accepted_age_ms_sum+=age; counts.accepted_age_ms_max=std::max(counts.accepted_age_ms_max,age);
                 ++counts.success;
+                // Scheduler-authored outcome of this accepted successful job.
+                // Baseline null bounds are raw input, never preparation fallback;
+                // failed/expired/predispatch observations do not enter this count.
+                if(completion->result.preparation_profile==OcrPreparationProfile::baseline) ++counts.success_raw;
+                else if(completion->result.prepared_bounds) ++counts.success_prepared_candidate;
+                else ++counts.success_full_roi_fallback;
                 counts.normalized_bytes += completion->result.text_utf8.size();
                 if (completion->result.text_utf8.empty()) { ++counts.empty; }
                 if (completion->text_changed) { ++counts.changed; }
@@ -216,9 +224,17 @@ void report(const char* name, const Counts& counts) {
     std::cout << "route=" << name << " normalized_bytes=" << counts.normalized_bytes
         << " received=" << counts.received << " accepted=" << counts.success << " observed_expired=" << counts.expired
         << " accepted_age_ms_sum=" << counts.accepted_age_ms_sum << " accepted_age_ms_max=" << counts.accepted_age_ms_max << '\n';
+    std::cout << "route=" << name << " success_raw=" << counts.success_raw
+        << " success_prepared_candidate=" << counts.success_prepared_candidate
+        << " success_full_roi_fallback=" << counts.success_full_roi_fallback << '\n';
 }
 int run(int argc, wchar_t** argv) {
     bool enabled = false, subtitle_mode = false, prepare_subtitles = false;
+    auto preparation_profile=OcrPreparationProfile::baseline;
+    const auto preparation_name=[&]() {
+        return preparation_profile==OcrPreparationProfile::glyph_mask_v3?"glyph_mask_v3":
+            preparation_profile==OcrPreparationProfile::glyph_union_v2?"glyph_union_v2":"baseline";
+    };
     std::filesystem::path media, vlc, preview, executable, tessdata, expected_path, baseline_frame;
     std::optional<std::string> expected;
     double start = 0, seconds = 3;
@@ -234,6 +250,8 @@ int run(int argc, wchar_t** argv) {
                 "  --roi <x,y,width,height> --executable <absolute-exe> --tessdata <absolute-dir>\n"
                 "  [--subtitle-mode] Experimental 250ms ROI admission; 1500ms recognition age/display TTL.\n"
                 "  [--prepare-subtitles] Experimental glyph_union_v2, bright-on-dark 1080p; baseline still or subtitle mode.\n"
+                "  Or [--subtitle-profile <glyph_union_v2|glyph_mask_v3>] Explicit experimental preparation; same mode requirements.\n"
+                "  Preparation selectors cannot repeat or combine; profiles do not establish text correctness.\n"
                 "  [--expected-text-file <absolute-ignored-UTF8-file>] (fixed line valid for entire segment)\n"
                 "Or --run --baseline-frame <validated-1920x1080-BMP> --roi ... --executable ... --tessdata ... --expected-text-file ...\n"
                 "Local supplied-video evidence only. 10Hz sampled paced rendered delivery; actual callback steady time.\n"
@@ -243,7 +261,18 @@ int run(int argc, wchar_t** argv) {
             return 0;
         }
         if (key == L"--run" && !enabled) { enabled = true; continue; }
-        if (key == L"--prepare-subtitles" && !prepare_subtitles) { prepare_subtitles = true; continue; }
+        if (key == L"--prepare-subtitles") {
+            if(prepare_subtitles) throw ProfileArgumentError{};
+            prepare_subtitles=true; preparation_profile=OcrPreparationProfile::glyph_union_v2; continue;
+        }
+        if (key == L"--subtitle-profile") {
+            if(prepare_subtitles || ++i>=argc) throw ProfileArgumentError{};
+            const std::wstring_view value(argv[i]);
+            if(value==L"glyph_union_v2") preparation_profile=OcrPreparationProfile::glyph_union_v2;
+            else if(value==L"glyph_mask_v3") preparation_profile=OcrPreparationProfile::glyph_mask_v3;
+            else throw ProfileArgumentError{};
+            prepare_subtitles=true; continue;
+        }
         if (key == L"--subtitle-mode" && !subtitle_mode) { subtitle_mode = true; continue; }
         if (++i >= argc) { throw std::runtime_error("arguments"); }
         const std::wstring value(argv[i]);
@@ -290,7 +319,19 @@ int run(int argc, wchar_t** argv) {
         std::ifstream input(expected_path, std::ios::binary);
         expected = std::string(std::istreambuf_iterator<char>(input), {});
         if (!input.eof() && input.fail()) { throw std::runtime_error("expected"); }
-        const auto whitespace = [](char character) { return character == ' ' || character == '\r' || character == '\n' || character == '\t'; };
+        // Match the corpus comparator: normalize line endings and outer ASCII
+        // whitespace only; preserve internal spaces, punctuation and case.
+        std::string normalized;
+        normalized.reserve(expected->size());
+        for(std::size_t index=0;index<expected->size();++index) {
+            const auto character=(*expected)[index];
+            if(character=='\r') {
+                normalized.push_back('\n');
+                if(index+1<expected->size() && (*expected)[index+1]=='\n') ++index;
+            } else normalized.push_back(character);
+        }
+        expected=std::move(normalized);
+        const auto whitespace = [](char character) { return character == ' ' || character == '\r' || character == '\n' || character == '\t' || character == '\f' || character == '\v'; };
         while (!expected->empty() && whitespace(expected->back())) { expected->pop_back(); }
         while (!expected->empty() && whitespace(expected->front())) { expected->erase(0, 1); }
     }
@@ -305,7 +346,7 @@ int run(int argc, wchar_t** argv) {
         windows::TesseractCliOptions options;
         options.executable = executable; options.tessdata_directory = tessdata; options.page_segmentation_mode = 6;
         OcrSchedulerOptions scheduler_options;
-        if(prepare_subtitles) scheduler_options.preparation_profile=OcrPreparationProfile::glyph_union_v2;
+        scheduler_options.preparation_profile=preparation_profile;
         OcrScheduler scheduler([options] { return std::make_unique<windows::TesseractCliProvider>(options); },scheduler_options);
         SchedulerOwner owner{scheduler};
         scheduler.configure(1, 1, 1);
@@ -319,7 +360,7 @@ int run(int argc, wchar_t** argv) {
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
         const auto route=prepare_subtitles?"experimental_prepared":"raw_baseline";
-        std::cout << "evidence=supplied_local_video_selected_still route="<<route<<" psm=6 source_pts=absent preparation="<<(prepare_subtitles?"glyph_union_v2":"baseline")<<" quality=unverified\n";
+        std::cout << "evidence=supplied_local_video_selected_still route="<<route<<" psm=6 source_pts=absent preparation="<<preparation_name()<<" quality=unverified\n";
         report(route, counts);
         return counts.success == 1 && !counts.failed && !scheduler.has_work() ? 0 : 1;
     }
@@ -342,7 +383,7 @@ int run(int argc, wchar_t** argv) {
         options.page_segmentation_mode = 6;
         auto factory = [options] { return std::make_unique<windows::TesseractCliProvider>(options); };
         OcrSchedulerOptions scheduler_options;
-        if(prepare_subtitles) scheduler_options.preparation_profile=OcrPreparationProfile::glyph_union_v2;
+        scheduler_options.preparation_profile=preparation_profile;
         if(subtitle_mode) {
             scheduler_options.admission_policy=OcrAdmissionPolicy::subtitle_latest_pending;
             scheduler_options.max_recognition_age=std::chrono::milliseconds(1500);
@@ -419,7 +460,7 @@ int run(int argc, wchar_t** argv) {
         report(subtitle_mode?"experimental_subtitle":"stable", stable_counts);
         if(subtitle_mode) {
             presentation->observe();
-            std::cout<<"policy=subtitle_latest_pending preparation="<<(prepare_subtitles?"glyph_union_v2":"baseline")<<" temporal_presentation=experimental quality=unverified sample_ms=250 max_age_ms=1500 display_ttl_ms=1500\n";
+            std::cout<<"policy=subtitle_latest_pending preparation="<<preparation_name()<<" temporal_presentation=experimental quality=unverified sample_ms=250 max_age_ms=1500 display_ttl_ms=1500\n";
             std::cout<<"presentation_provisional_observations="<<presentation->provisional_observations
                 <<" presentation_agreement_observations="<<presentation->agreement_observations
                 <<" presentation_empty_clears="<<presentation->empty_clears
@@ -436,6 +477,7 @@ int main() {
     if (!argv) { std::cerr << "argument_decoding_failed\n"; return 2; }
     int result = 1;
     try { result = run(argc, argv); }
+    catch (const ProfileArgumentError&) { std::cerr << "subtitle_profile_arguments\n"; }
     catch (...) { std::cerr << "validation_setup_or_processing_failed\n"; }
     LocalFree(argv);
     return result;

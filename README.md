@@ -113,9 +113,17 @@ Each region shows Turkish OCR status and selectable read-only source text. Pendi
 
 The user priority is faithful source text before Turkish translation. An explicit `--ocr-subtitle-mode` samples the calibrated region independently of full-region RGB stability, reports actual sample age and expires stale text. Add it to the region demo with both explicit OCR paths to exercise the new admission mode. Default mode is unchanged; these observations remain unverified. [Temporal presentation](docs/temporal-presentation-verification.md) shows an initial reading immediately, marks two matching acquisitions as temporal agreement, retains text through one empty/error without extending TTL, and clears after two consecutive empties or expiry. Repetition is not correctness; translation is absent.
 
-`--ocr-subtitle-prepare` additionally selects the experimental bright-on-dark1080p `glyph_union_v2` profile; it is not a general polarity/layout detector. A contrasting white-backplate demo fails its exact-text check. The video tool has corresponding `--subtitle-mode` and `--prepare-subtitles` switches. Selected same-video stills improve, but two-line and negative/style gates remain open. See [quality results](docs/subtitle-quality-results.md) and [promotion plan](docs/subtitle-quality-plan.md).
+`--ocr-subtitle-prepare` additionally selects the experimental bright-on-dark1080p `glyph_union_v2` profile; it is not a general polarity/layout detector. A contrasting white-backplate demo fails its V2 exact-text check. The video tool has corresponding `--subtitle-mode` and `--prepare-subtitles` switches. See [historical quality results](docs/subtitle-quality-results.md) and [promotion plan](docs/subtitle-quality-plan.md).
 
-The opt-in [local corpus evaluator](tools/subtitle_quality.md) compares raw and production-native prepared pixels with the pinned engine, frozen local references, true CER/WER and separate negative counts. [Latest corpus evidence](docs/subtitle-corpus-verification.md) reports eight prospective one-line exact prepared matches and one negative, while preserving the known two-line failure. This is a small same-video still comparison, not general accuracy or event coverage.
+Explicit `--ocr-subtitle-profile glyph_mask_v3` selects component preparation that preserves original grayscale glyph edges with a fixed1px neighborhood and falls back to the original ROI for unsupported polarity. Video uses `--subtitle-profile glyph_mask_v3`. Old boolean flags stay V2; mixed/duplicate selectors reject and no flags still use baseline. [V3 verification](docs/source-fidelity-verification.md) corrects the retained two-line and unchanged white-backplate cases, but outlined text and false positives on text-free textures remain failures. The profile is experimental and not ready for automatic translation.
+
+```powershell
+.\build\release\regions_debug.exe --demo --ocr-subtitle-mode --ocr-subtitle-profile glyph_mask_v3 --ocr-executable $ocrExecutable --ocr-tessdata $ocrModels
+```
+
+[Future context requirements](docs/source-fidelity-plan.md) preserve whole observations, chronology and provenance, with separate bilingual checks for meaning, omissions, negation, names, numbers, conditions and tone. Context storage, scene detection and translation execution are not implemented; plausible context cannot certify or repair unknown OCR text.
+
+The opt-in [local corpus evaluator](tools/subtitle_quality.md) compares raw and production-native prepared pixels with the pinned engine, frozen local references, true CER/WER and separate negative counts. [Historical V2 corpus evidence](docs/subtitle-corpus-verification.md) reports eight prospective one-line exact prepared matches and one negative, while preserving the then-unresolved two-line failure. The later V3 results above record its correction. This is a small same-video still comparison, not general accuracy or event coverage.
 
 ## Optional Local Video Validation
 

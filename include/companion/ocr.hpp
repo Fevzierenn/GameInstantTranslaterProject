@@ -47,6 +47,7 @@ enum class OcrStatus {
     // Expired is an unavailable sample/display, never recognized empty text.
     output_limit, process_failure, resource_limit, expired
 };
+enum class OcrPreparationProfile { baseline, glyph_union_v2, glyph_mask_v3 };
 struct OcrResult {
     OcrIdentity identity;
     OcrStatus status = OcrStatus::process_failure;
@@ -54,6 +55,12 @@ struct OcrResult {
     // Scheduler-authored metadata; provider-supplied values are ignored.
     std::chrono::steady_clock::time_point acquired_at{};
     std::chrono::milliseconds sample_age{};
+    // Scheduler-authored transform provenance; providers cannot override it.
+    // Bounds stay in original source coordinates. A dispatched v2/v3 job with
+    // no prepared_bounds recognized the unchanged calibrated ROI as fallback.
+    OcrPreparationProfile preparation_profile = OcrPreparationProfile::baseline;
+    PixelRegion source_bounds{};
+    std::optional<PixelRegion> prepared_bounds{};
 };
 class OcrProvider {
 public:
@@ -69,7 +76,6 @@ public:
         std::chrono::steady_clock::time_point deadline) = 0;
 };
 enum class OcrAdmissionPolicy { stable_latest, subtitle_latest_pending };
-enum class OcrPreparationProfile { baseline, glyph_union_v2 };
 struct OcrSchedulerOptions {
     static constexpr std::size_t image_budget = 20 * 1024 * 1024;
     std::chrono::milliseconds timeout{5000};
@@ -101,6 +107,10 @@ struct OcrRegionState {
     std::chrono::milliseconds sample_age{};
     std::optional<std::chrono::steady_clock::time_point> display_expires_at;
     bool work_pending = false;
+    // Latest accepted observation, independent of retained presentation text.
+    OcrPreparationProfile preparation_profile = OcrPreparationProfile::baseline;
+    PixelRegion source_bounds{};
+    std::optional<PixelRegion> prepared_bounds{};
 };
 struct OcrCompletion {
     OcrResult result;
