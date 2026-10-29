@@ -115,6 +115,8 @@ The user priority is faithful source text before Turkish translation. An explici
 
 `--ocr-subtitle-prepare` additionally selects the experimental bright-on-dark1080p `glyph_union_v2` profile; it is not a general polarity/layout detector. A contrasting white-backplate demo fails its exact-text check. The video tool has corresponding `--subtitle-mode` and `--prepare-subtitles` switches. Selected same-video stills improve, but two-line and negative/style gates remain open. See [quality results](docs/subtitle-quality-results.md) and [promotion plan](docs/subtitle-quality-plan.md).
 
+The opt-in [local corpus evaluator](tools/subtitle_quality.md) compares raw and production-native prepared pixels with the pinned engine, frozen local references, true CER/WER and separate negative counts. [Latest corpus evidence](docs/subtitle-corpus-verification.md) reports eight prospective one-line exact prepared matches and one negative, while preserving the known two-line failure. This is a small same-video still comparison, not general accuracy or event coverage.
+
 ## Optional Local Video Validation
 
 `COMPANION_BUILD_VIDEO_VALIDATION=ON` together with Windows OCR builds the explicit `video_validation` diagnostic (OFF by default). It uses an explicitly supplied installed LibVLC, checked local previews/expected references and the existing OCR pipeline. User media and derived artifacts remain ignored. Current real gameplay samples exposed OCR misses and moving-background stabilization starvation; synthetic integration passes do not establish game readiness. See [method, results and limits](docs/video-validation.md). Ordinary CTest never opens the video.
