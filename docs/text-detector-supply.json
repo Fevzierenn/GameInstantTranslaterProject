@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "status": "proposed_requires_install_authorization",
+  "status": "isolated_supply_installed_frozen_no_inference",
   "purpose": "Isolated local CPU comparison only; no native integration or translation",
   "observed_host": {
     "python": "3.14.7",
@@ -14,8 +14,8 @@
     "global_install_or_path_change": false,
     "wheel_only": true,
     "maximum_download_bytes": 268435456,
-    "top_level_pins_only": true,
-    "transitive_lock_status": "unresolved_before_authorized_supply",
+    "top_level_pins_only": false,
+    "transitive_lock_status": "21 compatible wheel versions and hashes locked, verified and installed offline",
     "before_execution": "Resolve and record every dependency wheel/version/hash and license; fail on unavailable compatible wheels or exceeded cap. Verify explicit model bytes before importing/running the candidate. No automatic model fallback/download during inference.",
     "maximum_disk_bytes": 1073741824
   },
@@ -43,7 +43,7 @@
       "sha256": "4d97c44a20d30a81aad087d6a396b08f786c4635742afc391f6621f5c6ae78ae",
       "source": "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv5/det/ch_PP-OCRv5_det_mobile.onnx",
       "hash_source": "https://raw.githubusercontent.com/RapidAI/RapidOCR/v3.10.0/python/rapidocr/default_models.yaml",
-      "license_status": "Verify actual weight/package notices during authorized supply; repository license alone is insufficient"
+      "license_status": "Pinned model-host card and repository metadata declare Apache-2.0; no separate per-weight LICENSE at pinned tag. Local evaluation only; no redistribution. Not inferred from code license."
     },
     {
       "id": "english_recognizer",
@@ -52,14 +52,431 @@
       "sha256": "c3461add59bb4323ecba96a492ab75e06dda42467c9e3d0c18db5d1d21924be8",
       "source": "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv5/rec/en_PP-OCRv5_rec_mobile.onnx",
       "hash_source": "https://raw.githubusercontent.com/RapidAI/RapidOCR/v3.10.0/python/rapidocr/default_models.yaml",
-      "license_status": "Verify actual weight/package notices during authorized supply; repository license alone is insufficient"
+      "license_status": "Pinned model-host card and repository metadata declare Apache-2.0; no separate per-weight LICENSE at pinned tag. Local evaluation only; no redistribution. Not inferred from code license."
     }
   ],
   "not_yet_verified": [
-    "Complete transitive wheel compatibility and footprint",
-    "Downloaded bytes and runtime imports",
-    "Actual model tensor shapes, normalization and character dictionary compatibility",
-    "Enforced process ceilings, timing and resource use",
-    "Recognition/detection quality on this project's corpus"
-  ]
+    "Adapter normalization, decoded character dictionary and full configuration compatibility under the enforced supervisor",
+    "Enforced process ceilings, timing and resource use during inference",
+    "Recognition/detection quality on this project corpus"
+  ],
+  "authorization": {
+    "date": "2026-10-30",
+    "scope": "User approved isolated project-local RapidOCR/ONNX/model supply and local comparison within the documented caps; no global installation, runtime integration or media upload."
+  },
+  "observed_supply": {
+    "evidence": "Verified local dependency supply and imports/session metadata only; no inference, enforced-process resource fit or recognition-quality claim",
+    "verified_date": "2026-10-30",
+    "wheel_count": 21,
+    "model_count": 2,
+    "cumulative_received_bytes": 141436994,
+    "disk_bytes_at_freeze": 476062375,
+    "inventory_path": "build/ocr-candidates/ppocrv5/locks/supply-inventory.json",
+    "inventory_sha256": "90053056506811720557f5adb93790c79e27fb88e589653d34b40abbb30c2239",
+    "lock_path": "build/ocr-candidates/ppocrv5/locks/requirements.lock",
+    "lock_sha256": "ef1cd3158f6a3c3ca4cb11bc379ef1ae11e4e91586184f75348f9a4c17639629",
+    "freeze_path": "build/ocr-candidates/ppocrv5/locks/supply-freeze.json",
+    "freeze_sha256": "a7d5f4e85a493aa4c682e4a12b169971c106732bf57a5b8abd61d9750be2f0c0",
+    "authorization_manifest_sha256_at_freeze": "c7a95a130adf4db5dc36e6b492876984fb93a779aabbab9b6602f0e322e822d3",
+    "manifest_note": "The frozen manifest hash identifies the pre-closeout authorized-scope document. This document adds observed evidence without changing pins or scope; frozen supply files remain unchanged.",
+    "install": {
+      "project_local_venv": true,
+      "offline": true,
+      "wheel_only": true,
+      "require_hashes": true,
+      "no_deps": true,
+      "no_cache": true,
+      "global_install_or_path_change": false
+    },
+    "wheel_inventory": [
+      {
+        "name": "certifi",
+        "version": "2026.10.23",
+        "filename": "certifi-2026.10.23-py3-none-any.whl",
+        "source": "https://files.pythonhosted.org/packages/32/d1/a3652fe2c19134d0d15922177821d863cbd7e842d53a21bbe7e8e3a1b5ac/certifi-2026.10.23-py3-none-any.whl",
+        "sha256": "e9b54de76e530bb6cf0ccd036787103acb58fd42ba930ea8bf948ddbaa2f61d1",
+        "size": 135082,
+        "license_expression": null,
+        "license_declared": "MPL-2.0",
+        "license_classifiers": [
+          "License :: OSI Approved :: Mozilla Public License 2.0 (MPL 2.0)"
+        ],
+        "notice_count": 1
+      },
+      {
+        "name": "charset-normalizer",
+        "version": "3.5.2",
+        "filename": "charset_normalizer-3.5.2-cp314-cp314-win_amd64.whl",
+        "source": "https://files.pythonhosted.org/packages/d1/78/5ed86f743d4bc350db307e7636419a0a5ee1d91806d30c7f667bd5c80dae/charset_normalizer-3.5.2-cp314-cp314-win_amd64.whl",
+        "sha256": "e4e81e09c1578b8df602e3db08b0b3ea0a6947ad612f52bf8dc5ea8d47691f0c",
+        "size": 210965,
+        "license_expression": null,
+        "license_declared": "MIT",
+        "license_classifiers": [],
+        "notice_count": 1
+      },
+      {
+        "name": "colorama",
+        "version": "0.4.6",
+        "filename": "colorama-0.4.6-py2.py3-none-any.whl",
+        "source": "https://files.pythonhosted.org/packages/d1/d6/3965ed04c63042e047cb6a3e6ed1a63a35087b6a609aa3a15ed8ac56c221/colorama-0.4.6-py2.py3-none-any.whl",
+        "sha256": "4f1d9991f5acc0ca119f9d443620b77f9d6b33703e51011c16baf57afb285fc6",
+        "size": 25335,
+        "license_expression": null,
+        "license_declared": null,
+        "license_classifiers": [
+          "License :: OSI Approved :: BSD License"
+        ],
+        "notice_count": 1
+      },
+      {
+        "name": "colorlog",
+        "version": "6.12.0",
+        "filename": "colorlog-6.12.0-py3-none-any.whl",
+        "source": "https://files.pythonhosted.org/packages/d4/19/0b6647bf5e331521e55d2b63bfbdc210bd9cd605189273f03614a05f702d/colorlog-6.12.0-py3-none-any.whl",
+        "sha256": "30d392604e9110045a2c2aeefc27d7a017abbab63f3a8aee594eac0801df784e",
+        "size": 12239,
+        "license_expression": null,
+        "license_declared": "MIT License",
+        "license_classifiers": [
+          "License :: OSI Approved :: MIT License"
+        ],
+        "notice_count": 1
+      },
+      {
+        "name": "flatbuffers",
+        "version": "25.12.19",
+        "filename": "flatbuffers-25.12.19-py2.py3-none-any.whl",
+        "source": "https://files.pythonhosted.org/packages/e8/2d/d2a548598be01649e2d46231d151a6c56d10b964d94043a335ae56ea2d92/flatbuffers-25.12.19-py2.py3-none-any.whl",
+        "sha256": "7634f50c427838bb021c2d66a3d1168e9d199b0607e6329399f04846d42e20b4",
+        "size": 26661,
+        "license_expression": null,
+        "license_declared": "Apache 2.0",
+        "license_classifiers": [
+          "License :: OSI Approved :: Apache Software License"
+        ],
+        "external_notice": {
+          "source": "https://www.apache.org/licenses/LICENSE-2.0.txt",
+          "path": "notices/wheels/flatbuffers/declared-Apache-2.0-text.txt",
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+          "bytes": 11358
+        },
+        "notice_limitation": "Wheel declares Apache 2.0 but contains no LICENSE/NOTICE file; official license text retained, no artifact-specific copyright notice supplied. Local evaluation only.",
+        "notice_count": 0
+      },
+      {
+        "name": "idna",
+        "version": "3.20",
+        "filename": "idna-3.20-py3-none-any.whl",
+        "source": "https://files.pythonhosted.org/packages/58/a2/bb081bab032533a855d44de1d56f8e8426114ff1ba5d1f07a438a0a654f8/idna-3.20-py3-none-any.whl",
+        "sha256": "ab7ae7122974553370f0bdb919e1a960b2cd1bc1ef0276416d896db81c14582c",
+        "size": 69583,
+        "license_expression": "BSD-3-Clause",
+        "license_declared": null,
+        "license_classifiers": [],
+        "notice_count": 1
+      },
+      {
+        "name": "numpy",
+        "version": "2.5.4",
+        "filename": "numpy-2.5.4-cp314-cp314-win_amd64.whl",
+        "source": "https://files.pythonhosted.org/packages/52/9a/e1e512ebc948d5b9dd33b08736760f0ebbed2848fd4eda1f553088a6dcee/numpy-2.5.4-cp314-cp314-win_amd64.whl",
+        "sha256": "2ca144f15135b6212a5c47b1e2aeca6e412f102f95a2d5d88d8aec77eb255de3",
+        "size": 12703552,
+        "license_expression": "BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0",
+        "license_declared": null,
+        "license_classifiers": [],
+        "notice_count": 20
+      },
+      {
+        "name": "omegaconf",
+        "version": "2.4.0",
+        "filename": "omegaconf-2.4.0-py3-none-any.whl",
+        "source": "https://files.pythonhosted.org/packages/4f/bd/0d9f8247b0819385213d09564eda5c52d3673313c2414d51f72883ec24cd/omegaconf-2.4.0-py3-none-any.whl",
+        "sha256": "f141a664c777582405e3cc6e0545ecc79429e79f844995b1a6e71c35946a025c",
+        "size": 254152,
+        "license_expression": null,
+        "license_declared": null,
+        "license_classifiers": [
+          "License :: OSI Approved :: BSD License"
+        ],
+        "notice_count": 2
+      },
+      {
+        "name": "onnxruntime",
+        "version": "1.31.1",
+        "filename": "onnxruntime-1.31.1-cp314-cp314-win_amd64.whl",
+        "source": "https://files.pythonhosted.org/packages/e5/e9/9112e9322aef42bff80e805915b61cdcbb82577589bdd42dedf73a5ff9b6/onnxruntime-1.31.1-cp314-cp314-win_amd64.whl",
+        "sha256": "0a3998e18cb667ef54287556bd62291a788ed235723dd90c83b2294b24e71d81",
+        "size": 15268752,
+        "license_expression": null,
+        "license_declared": "MIT License",
+        "license_classifiers": [
+          "License :: OSI Approved :: MIT License"
+        ],
+        "notice_count": 2
+      },
+      {
+        "name": "opencv-python-headless",
+        "version": "5.0.0.93",
+        "filename": "opencv_python_headless-5.0.0.93-cp37-abi3-win_amd64.whl",
+        "source": "https://files.pythonhosted.org/packages/b8/88/763b967f7efd7226b82c9fae16d560cba049b1f0c036647e65c610fd636e/opencv_python_headless-5.0.0.93-cp37-abi3-win_amd64.whl",
+        "sha256": "829717b6a95554f273e49e357cee3b3a2a26b6f4842fbc1bed2b45bdd8f87e0e",
+        "size": 43825962,
+        "license_expression": null,
+        "license_declared": "Apache 2.0",
+        "license_classifiers": [
+          "License :: OSI Approved :: Apache Software License"
+        ],
+        "notice_count": 4
+      },
+      {
+        "name": "packaging",
+        "version": "26.3",
+        "filename": "packaging-26.3-py3-none-any.whl",
+        "source": "https://files.pythonhosted.org/packages/63/34/ba1c580383c9eada3711951fef0795c80b829a078d72188184bcab9dd527/packaging-26.3-py3-none-any.whl",
+        "sha256": "d7193f7c8e4e93f444fde0262bf90af30e16fa0ad0ad44cb553c87339b23cd1c",
+        "size": 129956,
+        "license_expression": "Apache-2.0 OR BSD-2-Clause",
+        "license_declared": null,
+        "license_classifiers": [],
+        "notice_count": 3
+      },
+      {
+        "name": "pillow",
+        "version": "13.0.0",
+        "filename": "pillow-13.0.0-cp314-cp314-win_amd64.whl",
+        "source": "https://files.pythonhosted.org/packages/50/e2/7ad17747517e4c813dca78257d6bb593466f8231baf1384bc98d92745edb/pillow-13.0.0-cp314-cp314-win_amd64.whl",
+        "sha256": "f7cbb7a64e7ec664775195e4f81923bc8a93d9451b963f844e59118f63147a7a",
+        "size": 7281830,
+        "license_expression": "MIT-CMU",
+        "license_declared": null,
+        "license_classifiers": [],
+        "notice_count": 1
+      },
+      {
+        "name": "protobuf",
+        "version": "7.36.2",
+        "filename": "protobuf-7.36.2-cp310-abi3-win_amd64.whl",
+        "source": "https://files.pythonhosted.org/packages/8a/55/b77bda4e5e5f5971fb51b07663694690e9afdb9402136c16a522bd621cad/protobuf-7.36.2-cp310-abi3-win_amd64.whl",
+        "sha256": "a300819d441e078a5608c0d3c709796bb548136058fda017ae51d425b44fd353",
+        "size": 456514,
+        "license_expression": null,
+        "license_declared": "3-Clause BSD License",
+        "license_classifiers": [],
+        "notice_count": 1
+      },
+      {
+        "name": "pyclipper",
+        "version": "1.4.0",
+        "filename": "pyclipper-1.4.0-cp314-cp314-win_amd64.whl",
+        "source": "https://files.pythonhosted.org/packages/e3/d7/7f4354e69f10a917e5c7d5d72a499ef2e10945312f5e72c414a0a08d2ae4/pyclipper-1.4.0-cp314-cp314-win_amd64.whl",
+        "sha256": "6c317e182590c88ec0194149995e3d71a979cfef3b246383f4e035f9d4a11826",
+        "size": 106782,
+        "license_expression": null,
+        "license_declared": "MIT",
+        "license_classifiers": [
+          "License :: OSI Approved",
+          "License :: OSI Approved :: MIT License"
+        ],
+        "notice_count": 1
+      },
+      {
+        "name": "pyyaml",
+        "version": "6.0.3",
+        "filename": "pyyaml-6.0.3-cp314-cp314-win_amd64.whl",
+        "source": "https://files.pythonhosted.org/packages/23/20/bb6982b26a40bb43951265ba29d4c246ef0ff59c9fdcdf0ed04e0687de4d/pyyaml-6.0.3-cp314-cp314-win_amd64.whl",
+        "sha256": "4a2e8cebe2ff6ab7d1050ecd59c25d4c8bd7e6f400f5f82b96557ac0abafd0ac",
+        "size": 156429,
+        "license_expression": null,
+        "license_declared": "MIT",
+        "license_classifiers": [
+          "License :: OSI Approved :: MIT License"
+        ],
+        "notice_count": 1
+      },
+      {
+        "name": "rapidocr",
+        "version": "3.10.0",
+        "filename": "rapidocr-3.10.0-py3-none-any.whl",
+        "source": "https://files.pythonhosted.org/packages/59/07/203065283bba0c5e9c10af3602dc25ab3e59ee54dc2d1d22c8faeabf5ed8/rapidocr-3.10.0-py3-none-any.whl",
+        "sha256": "2fc34e26cd0f48514804a94f8832283039c7334076bff60768b1fed9ad068050",
+        "size": 27288134,
+        "license_expression": "Apache-2.0",
+        "license_declared": null,
+        "license_classifiers": [],
+        "notice_count": 2
+      },
+      {
+        "name": "requests",
+        "version": "2.34.2",
+        "filename": "requests-2.34.2-py3-none-any.whl",
+        "source": "https://files.pythonhosted.org/packages/a0/f4/c67b0b3f1b9245e8d266f0f112c500d50e5b4e83cb6f3b71b6528104182a/requests-2.34.2-py3-none-any.whl",
+        "sha256": "2a0d60c172f83ac6ab31e4554906c0f3b3588d37b5cb939b1c061f4907e278e0",
+        "size": 73075,
+        "license_expression": null,
+        "license_declared": "Apache-2.0",
+        "license_classifiers": [
+          "License :: OSI Approved :: Apache Software License"
+        ],
+        "notice_count": 2
+      },
+      {
+        "name": "shapely",
+        "version": "2.2.0",
+        "filename": "shapely-2.2.0-cp314-cp314-win_amd64.whl",
+        "source": "https://files.pythonhosted.org/packages/0a/c1/b3acc1c764dff7e47485dd47fc7ff5fdc230257f02006fec049bf2b9449c/shapely-2.2.0-cp314-cp314-win_amd64.whl",
+        "sha256": "48dd1d961391f314ab7fa8812c86ca2a727bee2bdca1478730eacaea007da18e",
+        "size": 1843568,
+        "license_expression": "BSD-3-Clause",
+        "license_declared": null,
+        "license_classifiers": [],
+        "notice_count": 3
+      },
+      {
+        "name": "six",
+        "version": "1.17.0",
+        "filename": "six-1.17.0-py2.py3-none-any.whl",
+        "source": "https://files.pythonhosted.org/packages/b7/ce/149a00dd41f10bc29e5921b496af8b574d8413afcd5e30dfa0ed46c2cc5e/six-1.17.0-py2.py3-none-any.whl",
+        "sha256": "4721f391ed90541fddacab5acf947aa0d3dc7d27b2e1e8eda2be8970586c3274",
+        "size": 11050,
+        "license_expression": null,
+        "license_declared": "MIT",
+        "license_classifiers": [
+          "License :: OSI Approved :: MIT License"
+        ],
+        "notice_count": 1
+      },
+      {
+        "name": "tqdm",
+        "version": "4.70.1",
+        "filename": "tqdm-4.70.1-py3-none-any.whl",
+        "source": "https://files.pythonhosted.org/packages/a7/03/921a3d3c75785aca9ebfbfcabfbc3a1be12e2ab5265deb026d55a5a3f83e/tqdm-4.70.1-py3-none-any.whl",
+        "sha256": "c293e525e6fef9c20e8728fd4612df02a0aa31bb5fe91ecd93e123b1b7bffa73",
+        "size": 80199,
+        "license_expression": null,
+        "license_declared": "MPL-2.0 AND MIT",
+        "license_classifiers": [],
+        "notice_count": 1
+      },
+      {
+        "name": "urllib3",
+        "version": "2.8.0",
+        "filename": "urllib3-2.8.0-py3-none-any.whl",
+        "source": "https://files.pythonhosted.org/packages/92/9d/c4e665119135114480843e7ab388fa94d8480650450e6f8e26b70d323a4c/urllib3-2.8.0-py3-none-any.whl",
+        "sha256": "0cf3cae568d36aa9576b28dfb35f11328f1cb974ca7647d9475ebb86c75ac6e3",
+        "size": 135717,
+        "license_expression": "MIT",
+        "license_declared": null,
+        "license_classifiers": [],
+        "notice_count": 1
+      }
+    ],
+    "model_license_evidence": {
+      "license_declared": "Apache-2.0",
+      "scope": "RapidAI/RapidOCR model-host repository containing the acquired converted ONNX files",
+      "pinned_card": {
+        "source": "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/README.md",
+        "path": "notices/models/README-v3.10.0.md",
+        "sha256": "3dc91bb3cb667df783178917d69b38bfabb8c935596f34243a1c9f0d36916b6e",
+        "bytes": 1140
+      },
+      "repository_metadata": {
+        "source": "https://www.modelscope.cn/api/v1/models/RapidAI/RapidOCR",
+        "path": "notices/models/modelscope-repository-metadata.json",
+        "sha256": "7a0998142a09835de36b74a8f483e3d992d7543b67133ef8816c3eb5f2ba2a20",
+        "bytes": 6227
+      },
+      "pinned_hash_source": {
+        "source": "https://raw.githubusercontent.com/RapidAI/RapidOCR/v3.10.0/python/rapidocr/default_models.yaml",
+        "path": "notices/models/default_models-v3.10.0.yaml",
+        "sha256": "90e0159dead16c21adbf000014a46043c981ae097f041d92d8b19a52c2f2ed9a",
+        "bytes": 85382
+      },
+      "limitations": "Host declarations; no separate per-weight LICENSE file at pinned tag. Not inferred from PaddleOCR or RapidOCR code license. Local evaluation only; no redistribution."
+    },
+    "capability_inspection": {
+      "path": "build/ocr-candidates/ppocrv5/locks/capability-inspection.json",
+      "sha256": "fe8302313bdb5362cce9c251b24bf1f2bfcc15139c40eb5757bdff2c910f45eb",
+      "scope": "Prior verified imports and ONNX Runtime CPU session metadata only; exited without model inference; not supervised or memory-fit evidence",
+      "available_providers": [
+        "AzureExecutionProvider",
+        "CPUExecutionProvider"
+      ],
+      "models": [
+        {
+          "file": "ch_PP-OCRv5_det_mobile.onnx",
+          "sha256": "4d97c44a20d30a81aad087d6a396b08f786c4635742afc391f6621f5c6ae78ae",
+          "inputs": [
+            {
+              "name": "x",
+              "shape": [
+                "DynamicDimension.0",
+                3,
+                "DynamicDimension.1",
+                "DynamicDimension.2"
+              ],
+              "type": "tensor(float)"
+            }
+          ],
+          "outputs": [
+            {
+              "name": "fetch_name_0",
+              "shape": [
+                "ConvTranspose_497_o0__d0",
+                1,
+                "ConvTranspose_497_o0__d2",
+                "ConvTranspose_497_o0__d3"
+              ],
+              "type": "tensor(float)"
+            }
+          ],
+          "producer_name": "",
+          "custom_metadata_keys": [],
+          "providers": [
+            "CPUExecutionProvider"
+          ],
+          "character_utf8_sha256": null,
+          "character_splitlines_count": null
+        },
+        {
+          "file": "en_PP-OCRv5_rec_mobile.onnx",
+          "sha256": "c3461add59bb4323ecba96a492ab75e06dda42467c9e3d0c18db5d1d21924be8",
+          "inputs": [
+            {
+              "name": "x",
+              "shape": [
+                "DynamicDimension.0",
+                3,
+                "?",
+                "DynamicDimension.1"
+              ],
+              "type": "tensor(float)"
+            }
+          ],
+          "outputs": [
+            {
+              "name": "fetch_name_0",
+              "shape": [
+                "DynamicDimension.0",
+                "Reshape_524_o0__d2",
+                438
+              ],
+              "type": "tensor(float)"
+            }
+          ],
+          "producer_name": "",
+          "custom_metadata_keys": [
+            "character"
+          ],
+          "providers": [
+            "CPUExecutionProvider"
+          ],
+          "character_utf8_sha256": "e025a66d31f327ba0c232e03f407ae8d105e1e709e7ccb3f408aa778c24e70d6",
+          "character_splitlines_count": 436
+        }
+      ]
+    },
+    "verification": "2026-10-30 read-only recheck: frozen file hashes, wheel/model hashes and sizes, notice hashes, model-license evidence hashes, cumulative byte ledger sum pass. Supply unit tests 10/10. No download, reinstall or inference during recheck."
+  }
 }
