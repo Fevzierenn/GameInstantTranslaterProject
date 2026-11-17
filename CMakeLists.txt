@@ -101,7 +101,47 @@ if(WIN32 AND COMPANION_BUILD_VIDEO_VALIDATION AND COMPANION_BUILD_WINDOWS_OCR)
     target_link_libraries(video_validation PRIVATE companion_windows_ocr shell32)
     target_compile_definitions(video_validation PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
     companion_warnings(video_validation)
+    add_executable(video_review_export apps/video_review_export/main.cpp tools/video_validation/vlc_bridge.c)
+    set_target_properties(video_review_export PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+    target_include_directories(video_review_export PRIVATE tools/video_validation)
+    target_link_libraries(video_review_export PRIVATE companion_windows_ocr shell32 bcrypt)
+    target_compile_definitions(video_review_export PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+    companion_warnings(video_review_export)
     if(BUILD_TESTING)
+        add_executable(video_review_json_tests tests/video_review_json_tests.cpp)
+        target_include_directories(video_review_json_tests PRIVATE apps/video_review_export)
+        target_compile_features(video_review_json_tests PRIVATE cxx_std_20)
+        companion_warnings(video_review_json_tests)
+        add_test(NAME video_review_json_tests COMMAND video_review_json_tests)
+        add_test(NAME video_review_failure_and_no_overwrite COMMAND ${CMAKE_COMMAND}
+            "-DCLI=$<TARGET_FILE:video_review_export>"
+            "-DREPO=${CMAKE_CURRENT_SOURCE_DIR}"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/video_review_failure_test.cmake")
+        find_package(Python3 COMPONENTS Interpreter QUIET)
+        if(Python3_Interpreter_FOUND)
+            add_test(NAME translation_review_tests COMMAND ${Python3_EXECUTABLE}
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/translation_review_tests.py")
+            set_tests_properties(translation_review_tests PROPERTIES TIMEOUT 30)
+        endif()
+        add_test(NAME video_review_export_help COMMAND video_review_export --help)
+        function(companion_review_rejection name expected)
+            add_test(NAME ${name} COMMAND ${CMAKE_COMMAND}
+                "-DCLI=$<TARGET_FILE:video_review_export>"
+                "-DCLI_ARGS=${ARGN}"
+                "-DEXPECTED=${expected}"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/expect_cli_failure.cmake")
+        endfunction()
+        companion_review_rejection(video_review_export_requires_explicit_arguments "explicit_run_and_all_paths_and_sampling_required")
+        companion_review_rejection(video_review_export_rejects_duplicate "unknown_or_repeated_option" --run --run)
+        companion_review_rejection(video_review_export_rejects_unknown "unknown_or_repeated_option" --unknown)
+        set(review_paths --run --media C:/missing.mkv --vlc C:/missing.dll --output C:/missing --start 0 --interval 5 --executable C:/missing.exe --tessdata C:/missing)
+        companion_review_rejection(video_review_export_rejects_count "count_must_be_integer_1_to_12" ${review_paths} --count 13 --roi 0,0,1920,1080)
+        companion_review_rejection(video_review_export_rejects_fractional_count "count_must_be_integer_1_to_12" ${review_paths} --count 1.5 --roi 0,0,1920,1080)
+        companion_review_rejection(video_review_export_rejects_long_segment "sampling_bounds_invalid" --run --media C:/missing --vlc C:/missing --output C:/missing --start 0 --interval 60 --count 3 --roi 0,0,1,1 --executable C:/missing --tessdata C:/missing)
+        companion_review_rejection(video_review_export_rejects_roi "roi_must_fit_1920x1080" ${review_paths} --count 1 --roi 1900,1000,200,200)
+        companion_review_rejection(video_review_export_rejects_nan "invalid_numeric_argument" --run --media C:/missing --vlc C:/missing --output C:/missing --start nan --interval 1 --count 1 --roi 0,0,1,1 --executable C:/missing --tessdata C:/missing)
+        companion_review_rejection(video_review_export_rejects_profile "invalid_profile" ${review_paths} --count 1 --roi 0,0,1,1 --profile unknown)
+        companion_review_rejection(video_review_export_rejects_relative "absolute_local_paths_required" --run --media relative --vlc C:/missing --output C:/missing --start 0 --interval 1 --count 1 --roi 0,0,1,1 --executable C:/missing --tessdata C:/missing)
         add_test(NAME video_validation_help COMMAND video_validation --help)
         function(companion_video_rejection name expected)
             add_test(NAME ${name} COMMAND ${CMAKE_COMMAND}

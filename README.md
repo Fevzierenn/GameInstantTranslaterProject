@@ -4,7 +4,11 @@ Windows-first validation of context-aware Turkish game translation using chiaki-
 
 Start a new engineering session with [the short handoff](docs/current-state.md).
 
-Current application: **portable core/mock, validated Windows capture, and a region selection/change-detection tool with preliminary live validation**. M2's short real chiaki-ng trial delivered 245 frames in 5.01 seconds with a verified 1920x1080 PNG; window FPS/dimensions are not decoded stream FPS/resolution. M0 functional feasibility passed for the tested TV/controller setup. M3 adds explicit content calibration, three region selections, owned crops and stable-change suppression. The user confirms live previews and tentatively reports a successful stable transition; accuracy and latency remain unmeasured. See [M0 evidence](docs/m0-status.md), [M2 verification](docs/m2-verification.md) and [M3 verification](docs/m3-verification.md). The [first OCR slice is designed](docs/ocr-plan.md); OCR, translation and mobile remain unimplemented.
+Current application: **portable core/mock, Windows capture, region selection, local OCR, and an offline source-review prototype with prepared Turkish translations**. The prototype samples an explicitly supplied local video, preserves raw OCR, and lets the user inspect/edit English before showing an exact matching prepared translation. It has no automatic translation service or live translation integration. See [prototype usage](docs/translation-prototype-usage.md) and [design](docs/translation-prototype-design.md).
+
+The checkpoint also retains experimental local-provider and continuous-export drafts; they are not integrated or accepted features. See [the next video-first step and known gaps](docs/next-translation-step.md).
+
+M2's historical short chiaki-ng trial delivered 245 frames in 5.01 seconds with a verified 1920x1080 PNG; window FPS/dimensions are not decoded stream FPS/resolution. M0 functional feasibility passed for that TV/controller setup. These are historical foundation results, not current end-to-end translation evidence. See [M0 evidence](docs/m0-status.md), [M2 verification](docs/m2-verification.md) and [M3 verification](docs/m3-verification.md). General source accuracy, automatic translation quality, live latency and mobile delivery remain unverified.
 
 ## Build and Run
 
