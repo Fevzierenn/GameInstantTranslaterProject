@@ -202,9 +202,227 @@ def worker():
             owned_windows.append(window)
             window.report_callback_exception = lambda kind, _value, _traceback: failures.append(
                 f"Unexpected Tk callback exception: {kind.__name__}")
-            callback = drive_changed_frame if scenario["changed_frame"] else drive
+            callback = drive_deepl if scenario.get("deepl") else drive_model if scenario.get("model") else drive_changed_frame if scenario["changed_frame"] else drive
             window.after_idle(lambda: window.after(100, lambda: callback(window)))
             return window
+
+        class FakeSupervisor:
+            fingerprint = "f" * 64
+            provider_kind = "gemini"
+            context_capable = True
+            def __init__(self, _config):
+                self.results, self.requests, self.cancellations = [], [], 0
+                self.closed = False
+                if scenario.get("deepl"):
+                    self.provider_kind = "deepl"
+            def start(self, request):
+                self.requests.append(request)
+                return True
+            def prepare_request(self, request):
+                if getattr(self, "preflight_error", False):
+                    raise ValueError("Synthetic private diagnostic must stay hidden")
+                if len(request["source_text"].encode("utf-8")) > 3072:
+                    # Exercise the real bounded prompt builder without importing
+                    # an external provider or making a network request.
+                    sys.path.insert(0, str(ROOT / "tools"))
+                    from context_translation_worker import prepare_request, fingerprint
+                    config = {"provider_kind": "ollama", "model": "qwen3:4b",
+                              "endpoint": "synthetic-unused", "model_digest": "sha256:" + "a" * 64}
+                    value = dict(request, provider_fingerprint=fingerprint(config))
+                    value.pop("binding")
+                    value["binding"] = review.digest(value)
+                    return prepare_request(config, value)
+                request = dict(request)
+                sent = [row["source_text"] for row in request["context"]]
+                request.update(sent_context=sent, sent_context_count=len(sent), sent_context_sha256=review.digest(sent))
+                request["request_fingerprint"] = review.digest({key: request[key] for key in
+                    ("binding", "provider_fingerprint", "sent_context_sha256", "sent_context_count")})
+                return request
+            def poll(self):
+                return self.results.pop(0) if self.results else None
+            def cancel(self):
+                self.cancellations += 1
+            def close(self):
+                self.closed = True
+                self.cancel()
+            def finish(self, request, text="Synthetic model output", status="ok", attempts=1):
+                completion = {key: request[key] for key in ("binding", "provider_fingerprint", "sent_context_count", "sent_context_sha256", "request_fingerprint")}
+                completion.update(context_used=status == "ok" and bool(request["sent_context_count"]), provider_kind=self.provider_kind,
+                                  status=status, translation_text=text, elapsed_ms=42, attempt_count=attempts)
+                if self.provider_kind == "deepl":
+                    completion["model_type_used"] = "quality_optimized"
+                self.results.append(completion)
+
+        def drive_deepl(window):
+            import time
+            def complete():
+                deadline = time.monotonic() + 3
+                while fake.results and time.monotonic() < deadline:
+                    window.update()
+                    time.sleep(.01)
+                check(not fake.results, "DeepL fake completion handled by actual poll callback")
+            try:
+                w = window._review_widgets
+                controller = window._review_controller
+                fake = controller.supervisor
+                check("DeepL API" in window.title() and not fake.requests, "DeepL label with no implicit startup request")
+                w["primary"].invoke()
+                first = fake.requests[-1]
+                fake.finish(first, "DeepL synthetic Turkish")
+                complete()
+                check("DeepL API" in w["status"].get() and "quality_optimized" in w["status"].get()
+                      and "42 ms" in w["status"].get(), "DeepL actual model type and elapsed shown")
+                w["following"].invoke()
+                check(len(fake.requests) == 1, "DeepL navigation requires fresh explicit confirmation")
+                w["primary"].invoke()
+                second = fake.requests[-1]
+                check(second["sent_context_count"] == 1, "DeepL only prior confirmed source enters sent context")
+                fake.finish(second, "Private quota diagnostic", status="quota_exhausted")
+                complete()
+                check(controller.active is None and not w["target"].get("1.0", "end-1c")
+                      and "kotası" in w["status"].get() and "Private" not in w["status"].get(), "DeepL quota clears old target and safely releases request")
+                w["previous"].invoke()
+                w["primary"].invoke()
+                third = fake.requests[-1]
+                check(len(fake.requests) == 3, "DeepL next explicit source works after failure without automatic retry")
+                w["source"].insert("end", " Edited.")
+                window.update()
+                fake.finish(third, "Stale DeepL text")
+                complete()
+                check(not w["target"].get("1.0", "end-1c") and controller.active is None,
+                      "DeepL edited-source cancellation rejects late completion")
+            except Exception as exc:
+                failures.append(f"{type(exc).__name__}: {exc}")
+            finally:
+                window.destroy()
+                check(fake.closed, "DeepL window close tears down owned provider")
+
+        def drive_model(window):
+            import copy
+            import time
+            def wait_for(predicate):
+                deadline = time.monotonic() + 3
+                while not predicate() and time.monotonic() < deadline:
+                    window.update()
+                    time.sleep(0.01)
+                check(predicate(), "bounded model/growth callback polling")
+            try:
+                w = window._review_widgets
+                controller = window._review_controller
+                fake = controller.supervisor
+                check(not fake.requests, "arrivals never invoke provider automatically")
+                w["source"].delete("1.0", "end")
+                w["source"].insert("1.0", "An arbitrary synthetic source, with 7 maps.")
+                window.update()
+                w["primary"].invoke()
+                check(len(fake.requests) == 1, "actual confirmation callback launches provider")
+                old = fake.requests[-1]
+                w["primary"].invoke()
+                check(len(fake.requests) == 1, "second active model launch rejected")
+                w["source"].insert("end", " Changed.")
+                window.update()
+                check(fake.cancellations > 0 and not controller.active, "edit cancels owned provider through callback")
+                fake.finish(old, "Stale model text")
+                wait_for(lambda: not fake.results)
+                check(not w["target"].get("1.0", "end-1c"), "late edited-source completion stays hidden")
+                w["primary"].invoke()
+                current = fake.requests[-1]
+                selected = window._review_state.sample["id"]
+                edited = w["source"].get("1.0", "end-1c")
+                for i in range(3, 20):
+                    row = copy.deepcopy(manifest["samples"][1])
+                    row["id"] = f"arrival_{i}"
+                    # Independent observation identities can share an immutable fixture frame.
+                    row["ocr"]["raw_text"] = "" if i % 2 else "Provisional"
+                    row["ocr"]["status"] = "timeout" if i % 2 else "success"
+                    manifest["samples"].append(row)
+                manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+                wait_for(lambda: len(window._review_state.received) == 20)
+                check(window._review_state.sample["id"] == selected and w["source"].get("1.0", "end-1c") == edited,
+                      "growing data preserves selected frame and arbitrary editor")
+                check(len(window._review_state.sources) == 13 and window._review_state.evicted == 7,
+                      "actual growing callback bounds twelve pending and reports eviction")
+                check(len(fake.requests) == 2, "new blank/error observations remain untranslated")
+                fake.finish(current)
+                wait_for(lambda: bool(w["target"].get("1.0", "end-1c")))
+                check(w["target"].get("1.0", "end-1c") == "Synthetic model output", "current model completion reaches real target widget")
+                check("Gemini API" in w["status"].get() and "42 ms" in w["status"].get(), "actual context capability and provider latency labels")
+                w["primary"].invoke()
+                fake.finish(fake.requests[-1])
+                wait_for(lambda: not fake.results)
+                w["primary"].invoke()
+                fourth = fake.requests[-1]
+                check(len(fake.requests) == 4, "fourth explicit request reached fake provider")
+                fake.finish(fourth, "Private failure diagnostic", status="provider_unavailable", attempts=2)
+                wait_for(lambda: not fake.results)
+                check(controller.active is None and not w["target"].get("1.0", "end-1c"), "failed fourth request clears Turkish and releases controller")
+                check("Gemini API" in w["status"].get() and "Gezinmeye devam" in w["status"].get()
+                      and "Private failure" not in w["status"].get(), "failed fourth request shows sanitized Gemini recovery guidance")
+                old_selection = window._review_state.index
+                w["following"].invoke()
+                check(window._review_state.index != old_selection, "navigation remains usable after fourth failure")
+                w["source"].delete("1.0", "end")
+                w["source"].insert("1.0", "A fresh fifth source.")
+                window.update()
+                w["primary"].invoke()
+                fifth = fake.requests[-1]
+                check(len(fake.requests) == 5 and controller.active["binding"] == fifth["binding"], "fifth fresh confirmation launches after failure")
+                fake.finish(fourth, "Stale retry completion", attempts=2)
+                wait_for(lambda: not fake.results)
+                check(controller.active["binding"] == fifth["binding"] and not w["target"].get("1.0", "end-1c"), "old retry completion cannot replace active fifth request")
+                fake.finish(fifth, attempts=2)
+                wait_for(lambda: not fake.results)
+                check("ikinci denemede" in w["status"].get() and "42 ms" in w["status"].get(), "successful retry reports recovery and full duration")
+                oversized = "Synthetic oversized source. " * 200
+                w["source"].delete("1.0", "end")
+                w["source"].insert("1.0", oversized)
+                window.update()
+                before_rejection = len(fake.requests)
+                w["primary"].invoke()
+                window.update()
+                check(w["source"].get("1.0", "end-1c") == oversized, "oversized prompt preserves exact source editor")
+                check(len(fake.requests) == before_rejection and controller.active is None, "source-only prompt overflow never starts provider")
+                check(window._review_state.confirmed_request is None and not w["target"].get("1.0", "end-1c"), "prompt rejection revokes confirmation and clears Turkish without fallback")
+                check("uzunluk sınırını" in w["status"].get() and oversized not in w["status"].get(), "prompt rejection shows sanitized visible guidance")
+                w["source"].delete("1.0", "end")
+                w["source"].insert("1.0", "Shorter reviewed source.")
+                window.update()
+                fake.preflight_error = True
+                w["primary"].invoke()
+                window.update()
+                check(len(fake.requests) == before_rejection and controller.active is None
+                      and window._review_state.confirmed_request is None, "other preflight rejection remains inactive and unconfirmed")
+                check("hazırlanamadı" in w["status"].get() and "private diagnostic" not in w["status"].get(), "other preflight errors use generic sanitized guidance")
+                fake.preflight_error = False
+                w["primary"].invoke()
+                old = fake.requests[-1]
+                w["following"].invoke()
+                fake.finish(old, "Stale navigation text")
+                wait_for(lambda: not fake.results)
+                check(not w["target"].get("1.0", "end-1c"), "navigation rejects late provider completion")
+                w["restart"].invoke()
+                check(window._review_controller.state is window._review_state, "restart replaces controller session identity")
+                w["primary"].invoke()
+                request = fake.requests[-1]
+                fake.finish(request, "Changed-frame result")
+                selected_path = session / window._review_state.sample["frame_file"]
+                selected_path.write_bytes(b"synthetic changed while model active")
+                def destroyed():
+                    try:
+                        return not window.winfo_exists()
+                    except tk.TclError:
+                        return True
+                wait_for(destroyed)
+                check(not window._review_state.turkish, "changed pixels reject pending model result before display")
+            except Exception as exc:
+                failures.append(f"{type(exc).__name__}: {exc}")
+            finally:
+                fake = window._review_controller.supervisor
+                try:
+                    window.destroy()
+                except tk.TclError:
+                    pass
+                check(fake.closed, "window close tears down owned provider")
 
         def drive_changed_frame(window):
             try:
@@ -238,6 +456,19 @@ def worker():
             (session / "sample_003.ppm").write_bytes(frame)
             scenario["current_frame"] = True
             review.run_panel(manifest_path, bundle_path)
+            (session / "sample_002.ppm").write_bytes(frame)
+            scenario["model"] = True
+            manifest["sampling"] = {"mode": "continuous", "count": 30, "seconds": 30, "sample_ms": 1000}
+            manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+            review.run_panel(manifest_path, provider_config=session / "fake-config.json", follow=True,
+                             supervisor_factory=FakeSupervisor)
+            scenario["deepl"] = True
+            manifest["samples"] = manifest["samples"][:3]
+            manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+            for row in manifest["samples"]:
+                (session / row["frame_file"]).write_bytes(frame)
+            review.run_panel(manifest_path, provider_config=session / "fake-deepl-config.json", follow=True,
+                             supervisor_factory=FakeSupervisor)
         finally:
             for window in owned_windows:
                 try:

@@ -37,3 +37,40 @@ if(NOT result STREQUAL "1" OR NOT diagnostic STREQUAL "output_must_be_new_sessio
     message(FATAL_ERROR "Existing session must be rejected without modifying prior evidence")
 endif()
 message(STATUS "Synthetic decoder failure, partial JSON, known SHA256 and no-overwrite checks passed")
+
+# Continuous parsing must preserve its explicit cadence/archive bounds even on
+# safe decoder startup failure; no real decoder, media or OCR is invoked here.
+set(continuous_output "${REPO}/build/translation-prototype/fake-continuous-${suffix}")
+set(continuous_args --run --continuous --media "${fixture}/media.bin" --vlc "${fixture}/media.bin"
+    --output "${continuous_output}" --start 35 --seconds 30 --sample-ms 1000 --roi 0,0,1,1
+    --executable "${CLI}" --tessdata "${fixture}/tessdata")
+execute_process(COMMAND "${CLI}" ${continuous_args} WORKING_DIRECTORY "${REPO}"
+    RESULT_VARIABLE result OUTPUT_VARIABLE counters ERROR_VARIABLE diagnostic TIMEOUT 10)
+string(STRIP "${diagnostic}" diagnostic)
+if(NOT result STREQUAL "1" OR NOT diagnostic STREQUAL "decoder_setup_failed")
+    message(FATAL_ERROR "Continuous synthetic decoder must fail safely")
+endif()
+file(READ "${continuous_output}/manifest.partial.json" manifest)
+string(JSON mode GET "${manifest}" sampling mode)
+string(JSON sample_count GET "${manifest}" sampling count)
+string(JSON maximum GET "${manifest}" sampling max_observations)
+string(JSON received GET "${manifest}" counters received)
+if(NOT mode STREQUAL "continuous" OR NOT sample_count EQUAL 30 OR NOT maximum EQUAL 30 OR NOT received EQUAL 0)
+    message(FATAL_ERROR "Continuous cadence/count/failure evidence mismatch")
+endif()
+set(oversize_args ${continuous_args})
+list(FIND oversize_args "--seconds" seconds_index)
+math(EXPR seconds_index "${seconds_index} + 1")
+list(REMOVE_AT oversize_args ${seconds_index})
+list(INSERT oversize_args ${seconds_index} 60)
+list(FIND oversize_args "--sample-ms" cadence_index)
+math(EXPR cadence_index "${cadence_index} + 1")
+list(REMOVE_AT oversize_args ${cadence_index})
+list(INSERT oversize_args ${cadence_index} 500)
+execute_process(COMMAND "${CLI}" ${oversize_args} WORKING_DIRECTORY "${REPO}"
+    RESULT_VARIABLE result OUTPUT_VARIABLE counters ERROR_VARIABLE diagnostic TIMEOUT 10)
+string(STRIP "${diagnostic}" diagnostic)
+if(NOT result STREQUAL "1" OR NOT diagnostic STREQUAL "continuous_observation_limit_64")
+    message(FATAL_ERROR "More than 64 archived observations must reject before decoder startup")
+endif()
+message(STATUS "Continuous safe startup failure and archive/cadence bound checks passed")

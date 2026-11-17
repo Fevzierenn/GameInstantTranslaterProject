@@ -7,6 +7,9 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
+import contextlib
+import io
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location("translation_review", ROOT / "tools/translation_review.py")
@@ -24,6 +27,135 @@ def fixture():
 
 
 class ReviewTests(unittest.TestCase):
+    def test_deepl_key_setup_is_separate_bounded_and_silent(self):
+        spec = importlib.util.spec_from_file_location("deepl_key_setup", ROOT / "tools/setup-deepl-api.py")
+        setup = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(setup)
+        with tempfile.TemporaryDirectory(dir=ROOT / "build") as temporary:
+            private = Path(temporary)
+            keyfile = private / "credentials" / "deepl-api-key.local.txt"
+            config = private / "deepl.json"
+            config.write_text(json.dumps({"provider_kind": "deepl", "model_type": "quality_optimized"}))
+            with mock.patch.object(setup, "PRIVATE", private), mock.patch.object(setup, "KEY", keyfile):
+                for key, confirmation in (("SyntheticTrialKey12345", False), ("short", True),
+                                          ("x" * 257, True), ("contains whitespace here", True)):
+                    with self.assertRaises(ValueError):
+                        setup.save_key(config, key, confirmation)
+                with self.assertRaises(ValueError):
+                    setup.save_key(ROOT / "tracked.json", "SyntheticTrialKey12345", True)
+                output = io.StringIO()
+                original_read = Path.read_text
+                def no_credential_read(path, *args, **kwargs):
+                    self.assertNotEqual(path, keyfile)
+                    return original_read(path, *args, **kwargs)
+                with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output), mock.patch.object(Path, "read_text", no_credential_read):
+                    setup.save_key(config, "SyntheticTrialKey12345", True)
+                    with self.assertRaises(FileExistsError):
+                        setup.save_key(config, "SyntheticReplacement12345", True)
+                    setup.save_key(config, "SyntheticReplacement12345", True, replace=True)
+                self.assertEqual(output.getvalue(), "")
+                saved = json.loads(config.read_text())
+                self.assertTrue(saved["developer_trial_confirmed"])
+                self.assertEqual(saved["model_type"], "quality_optimized")
+                self.assertNotIn("Synthetic", config.read_text())
+                self.assertEqual(keyfile.read_text().strip(), "SyntheticReplacement12345")
+
+    def test_safe_provider_failure_messages_and_recovered_request(self):
+        class Provider:
+            provider_kind = "gemini"
+            context_capable = True
+        provider = Provider()
+        for code, phrase in (("quota_exhausted", "kotası"), ("auth_failed", "erişimi"),
+                             ("safety_blocked", "güvenlik filtresi"),
+                             ("provider_unavailable", "yanıt veremiyor"),
+                             ("network_error", "Ağ bağlantısı"),
+                             ("request_timeout", "zamanında")):
+            label = review.provider_failure_status(provider, {"status": code, "diagnostic": "private"})
+            self.assertIn("Gemini API", label)
+            self.assertIn(phrase, label)
+            self.assertIn("sonraki kaynağı onaylayabilirsiniz", label)
+            self.assertNotIn("private", label)
+        self.assertNotIn("private_unknown", review.provider_failure_status(provider, {"status": "private_unknown"}))
+        self.assertIn("ikinci denemede", review.provider_label(provider,
+            {"context_used": False, "attempt_count": 2, "elapsed_ms": 1200}))
+        provider.provider_kind = "deepl"
+        for code in ("quota_exhausted", "auth_failed", "provider_unavailable", "request_timeout", "rate_limited"):
+            self.assertIn("DeepL API", review.provider_failure_status(provider, {"status": code}))
+        label = review.provider_label(provider, {"context_used": False, "elapsed_ms": 810,
+                                                "model_type_used": "quality_optimized"})
+        self.assertIn("810 ms", label)
+        self.assertIn("quality_optimized", label)
+        self.assertNotIn("private_model", review.provider_label(provider,
+            {"context_used": False, "model_type_used": "private_model"}))
+
+    def test_context_provider_exact_sent_history_and_kind_gate(self):
+        class Fake:
+            fingerprint = "f" * 64
+            provider_kind = "gemini"
+            context_capable = True
+            def prepare_request(inner, request):
+                request = copy.deepcopy(request)
+                sent = [row["source_text"] for row in request["context"]]
+                request.update(sent_context=sent, sent_context_sha256=review.digest(sent),
+                               sent_context_count=len(sent))
+                request["request_fingerprint"] = review.digest({key: request[key] for key in
+                    ("binding", "provider_fingerprint", "sent_context_sha256", "sent_context_count")})
+                return request
+            def start(inner, request):
+                inner.request = request
+                return True
+            def poll(inner):
+                return inner.result
+        self.state.confirm()
+        self.state.navigate(1)
+        fake = Fake()
+        controller = review.ModelController(self.state, fake)
+        for changed in (None, "provider_kind", "sent_context_sha256", "sent_context_count", "request_fingerprint", "context_used"):
+            self.assertTrue(controller.start())
+            fake.result = {key: fake.request[key] for key in ("binding", "provider_fingerprint", "sent_context_sha256", "sent_context_count", "request_fingerprint")}
+            fake.result.update(status="ok", translation_text="Kıpırdama.", context_used=True, provider_kind="gemini", elapsed_ms=321)
+            if changed:
+                fake.result[changed] = "wrong"
+            completion = controller.poll()
+            self.assertEqual(self.state.turkish, "" if changed else "Kıpırdama.")
+            if not changed:
+                self.assertIn("Gemini API", review.provider_label(fake, completion))
+                self.assertIn("(1)", review.provider_label(fake, completion))
+                self.assertIn("321 ms", review.provider_label(fake, completion))
+            else:
+                self.assertIsNone(completion)
+        fake.provider_kind = "ollama"
+        self.assertIn("Yerel Qwen", review.provider_label(fake))
+
+    def test_key_setup_bounds_confirmation_exclusive_and_no_output(self):
+        spec = importlib.util.spec_from_file_location("key_setup", ROOT / "tools/setup-translation-api.py")
+        setup = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(setup)
+        with tempfile.TemporaryDirectory(dir=ROOT / "build") as temporary:
+            private = Path(temporary)
+            keyfile = private / "credentials" / "gemini-api-key.local.txt"
+            config = private / "gemini.json"
+            config.write_text(json.dumps({"provider_kind": "gemini", "unchanged": "retained"}))
+            secret = "SyntheticOnlyCredential12345"
+            with mock.patch.object(setup, "PRIVATE", private), mock.patch.object(setup, "KEY", keyfile):
+                with self.assertRaises(ValueError):
+                    setup.save_key(config, secret, False)
+                with self.assertRaises(ValueError):
+                    setup.save_key(ROOT / "tracked.json", secret, True)
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+                    setup.save_key(config, secret, True)
+                self.assertEqual(output.getvalue(), "")
+                self.assertEqual(keyfile.read_text().strip(), secret)
+                saved = json.loads(config.read_text())
+                self.assertTrue(saved["free_project_confirmed"])
+                self.assertEqual(saved["unchanged"], "retained")
+                self.assertNotIn(secret, config.read_text())
+                with self.assertRaises(FileExistsError):
+                    setup.save_key(config, "ReplacementSynthetic12345", True)
+                setup.save_key(config, "ReplacementSynthetic12345", True, replace=True)
+                self.assertEqual(keyfile.read_text().strip(), "ReplacementSynthetic12345")
+
     def setUp(self):
         self.manifest = fixture()
         self.state = review.ReviewSession(self.manifest)
@@ -45,6 +177,91 @@ class ReviewTests(unittest.TestCase):
         self.assertIsNone(self.state.confirmed_request)
         with self.assertRaises(review.ReviewError):
             self.state.translate()
+
+    def test_model_identity_cancellation_and_late_completion(self):
+        class FakeSupervisor:
+            fingerprint = "f" * 64
+            result = None
+            def start(inner, request):
+                inner.request = copy.deepcopy(request)
+                return True
+            def poll(inner):
+                result, inner.result = inner.result, None
+                return result
+            def cancel(inner):
+                inner.cancelled = True
+        fake = FakeSupervisor()
+        controller = review.ModelController(self.state, fake)
+        self.assertTrue(controller.start())
+        self.assertFalse(controller.start())
+        original = copy.deepcopy(fake.request)
+        self.assertEqual(original["source_provenance"]["confirmation"], "explicit_user")
+        self.state.edit("Arbitrary source absent from prepared examples.")
+        controller.cancel()
+        fake.result = dict(binding=original["binding"], provider_fingerprint=fake.fingerprint,
+                           status="ok", translation_text="Stale", context_used=False)
+        self.assertIsNone(controller.poll())
+        self.assertEqual(self.state.turkish, "")
+        self.assertTrue(fake.cancelled)
+        self.assertTrue(controller.start())
+        fake.result = dict(binding=fake.request["binding"], provider_fingerprint=fake.fingerprint,
+                           status="ok", translation_text="Yeni kaynak.", context_used=False)
+        self.assertEqual(controller.poll()["status"], "ok")
+        self.assertEqual(self.state.turkish, "Yeni kaynak.")
+        controller.start()
+        fake.result = dict(binding=fake.request["binding"], provider_fingerprint=fake.fingerprint,
+                           status="timeout", context_used=False)
+        controller.poll()
+        self.assertEqual(self.state.turkish, "")
+
+    def test_model_navigation_scene_and_provider_changes_reject_success(self):
+        class FakeSupervisor:
+            fingerprint = "f" * 64
+            def start(inner, request):
+                inner.request = request
+                return True
+            def poll(inner):
+                return dict(binding=inner.request["binding"], provider_fingerprint="f" * 64,
+                            status="ok", translation_text="Stale", context_used=False)
+            def cancel(inner):
+                pass
+        for mutation in (lambda state, fake: state.navigate(1),
+                         lambda state, fake: state.reset_scene(),
+                         lambda state, fake: setattr(fake, "fingerprint", "e" * 64)):
+            state = review.ReviewSession(fixture())
+            fake = FakeSupervisor()
+            controller = review.ModelController(state, fake)
+            controller.start()
+            mutation(state, fake)
+            self.assertIsNone(controller.poll())
+            self.assertEqual(state.turkish, "")
+
+    def test_growing_session_bounds_stable_selection_and_provisional_arrivals(self):
+        document = fixture()
+        document["sampling"] = {"mode": "continuous"}
+        document["samples"] = document["samples"][:1]
+        state = review.ReviewSession(document)
+        state.received = {s["id"]: copy.deepcopy(s) for s in document["samples"]}
+        state.edit("My selected edit")
+        request = state.confirm()
+        for index in range(1, 30):
+            row = copy.deepcopy(document["samples"][0])
+            row["id"] = f"growing_{index}"
+            row["ocr"]["raw_text"] = "" if index % 2 else "Unconfirmed"
+            row["ocr"]["status"] = "timeout" if index % 2 else "success"
+            document["samples"].append(row)
+            state.ingest(document)
+            self.assertLessEqual(len(state.sources) - 1, 12)
+            self.assertEqual(state.sample["id"], "sample_0")
+            self.assertEqual(state.source, "My selected edit")
+            self.assertEqual(state.confirmed_request, request)
+        self.assertEqual(state.evicted, 17)
+        self.assertEqual(len(state.received), 30)
+        state.navigate(1)
+        self.assertIsNone(state.confirmed_request)
+        document["samples"][0]["ocr"]["raw_text"] = "Changed history"
+        with self.assertRaises(review.ReviewError):
+            state.ingest(document)
 
     def test_exact_confirmed_lookup_and_turkish(self):
         request = self.state.confirm()

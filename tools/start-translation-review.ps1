@@ -4,6 +4,8 @@ param(
     [Parameter(Mandatory = $true)][string]$Manifest,
     [string]$Translations,
     [string]$Requests,
+    [string]$ProviderConfig,
+    [switch]$Follow,
     [switch]$ValidateOnly
 )
 
@@ -18,6 +20,10 @@ if ($Translations) {
 if ($Requests) {
     $arguments += @('--requests', [IO.Path]::GetFullPath($Requests))
 }
+if ($ProviderConfig) {
+    $arguments += @('--provider-config', (Resolve-Path -LiteralPath $ProviderConfig).Path)
+}
+if ($Follow) { $arguments += '--follow' }
 if ($ValidateOnly) {
     $arguments += '--validate-only'
     & $pythonPath @arguments

@@ -109,6 +109,9 @@ Options parse(int argc, wchar_t** argv) {
     }
     require(!continuous || out.profile == OcrPreparationProfile::baseline, "continuous_requires_baseline_profile");
     require(local_path(out.media) && local_path(out.vlc) && local_path(out.output) && local_path(out.executable) && local_path(out.tessdata), "absolute_local_paths_required");
+    // LoadLibraryExW's restricted DLL search flags require native separators;
+    // filesystem checks accept forward slashes but the loader can reject them.
+    out.vlc.make_preferred();
     const auto expected_root = fs::canonical(fs::current_path()) / "build/translation-prototype";
     const auto root = fs::weakly_canonical(expected_root);
     require(root == expected_root, "output_root_must_not_redirect_outside_repository");

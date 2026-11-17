@@ -1,6 +1,6 @@
 # Local Runtime Translation and Continuous Video Slice
 
-Status: architecture recommendation for the user's authorized continuation on 2026-11-13. Implementation and actual model compatibility remain to be verified. Requested/configured architect: `gpt-6-astra`; the runtime developer explicitly identifies that model, not an independent infrastructure attestation. Sol owns implementation. This supersedes the prepared-only delivery choice in [the prototype design](translation-prototype-design.md), preserving its confirmation and provenance requirements.
+Status: architecture recommendation for the user's authorized continuation on 2026-11-13, implemented and exercised in the bounded development slice on 2026-11-17. See [runtime results](translation-runtime-result.md) for actual compatibility, supply, timing and remaining quality gates. Requested/configured architect: `gpt-6-astra`; the runtime developer explicitly identifies that model, not an independent infrastructure attestation. Sol owns implementation. This supersedes the prepared-only delivery choice in [the prototype design](translation-prototype-design.md), preserving its confirmation and provenance requirements.
 
 ## Decision and evidence
 
