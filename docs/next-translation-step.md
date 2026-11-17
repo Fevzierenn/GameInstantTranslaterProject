@@ -1,11 +1,14 @@
 # Next Translation Acceptance
 
-Current checkpoint: 2026-11-17 real DeepL inference runs on the free endpoint through a persistent warm worker (full 60–120 s segment, 27/27 lines at ~250 ms median). Context-aware versus context-free was compared on 10 clean pairs: the `context` field changes wording but is not a clear win, and DeepL output is non-deterministic. [DeepL contract/validation](deepl-provider.md).
+Current checkpoint: 2026-11-17 real DeepL inference runs on the free endpoint through a persistent warm worker (~250 ms). A Phase-1 live demo (video → continuous OCR → auto DeepL → Turkish timeline, 42 subtitles) proved the pipeline end-to-end but exposed **OCR source quality** as the real bottleneck. Context is a user setting (`context: on|off`, default on). [DeepL contract](deepl-provider.md), [live demo and OCR diagnosis](live-demo-ocr-diagnosis.md).
 
 1. Done: the user saved the key and confirmed the one-time 1,000,000-character free trial (not monthly). The key never appears in chat, tracked files or logs.
-2. Done: real inference ran on the free endpoint through the persistent worker. The frozen nine-case runner remains available but was not the live path; results are private.
-3. Open: assess the actual Turkish for meaning, omissions, names/numbers, negation, idioms and tone, and decide the context policy. The user leaned context-free; the clean A/B was mixed (context helped some lines, hurt others). Do not assert either variant as the accepted one yet.
-4. Keep Gemini explicitly disabled, its marker intact and historical failed branches unchanged. Argos quality is rejected; local Qwen first attempt failed and its owned service is stopped. No silent completion/retry/tuning of those branches.
-5. Only after translation quality/context acceptance, confirm a live game target and revisit PS5/chiaki-ng TV/controller continuity. The transport is now fast/reliable enough (~250 ms) to build the live capture→OCR→translate loop, which does not yet exist.
+2. Done: real inference ran on the free endpoint through the persistent worker, and the live demo auto-translated a 60–120 s segment. Results are private.
+3. Context is now a user setting (`context: on|off` in deepl.json, `--context on|off` on the panel, `-Context` on the launcher; default on = last 4). A 10-pair clean A/B was mixed and DeepL is non-deterministic; the user leaned context-free. Do not assert either variant as the accepted one.
+4. **Open, highest value: OCR source quality.** Bright game backgrounds (ROI ~96% white) make the white subtitle lose contrast; `glyph_mask_v3` falls back; auto tight-box detection fails. The region must stay user-selected (regions_debug). Build a user-selected-region ADAPTIVE-preprocessing + text-cleanup prototype (Python first), measure on the same frames, then port to the C++ OCR pipeline.
+5. Keep Gemini explicitly disabled, its marker intact and historical failed branches unchanged. Argos quality is rejected; local Qwen first attempt failed and its owned service is stopped. No silent completion/retry/tuning of those branches.
+6. Only after OCR/translation quality acceptance, confirm a live game target and revisit PS5/chiaki-ng TV/controller continuity. The transport is fast/reliable enough (~250 ms) for the live capture→OCR→translate loop.
+
+No account creation, Terms acceptance, paid upgrade, credential revocation, global installation, media upload, commit or push was performed by this implementation.
 
 No account creation, Terms acceptance, paid upgrade, credential revocation, global installation, media upload, commit or push was performed by this implementation.
