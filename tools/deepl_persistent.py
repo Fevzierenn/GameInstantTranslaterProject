@@ -32,6 +32,7 @@ class PersistentWorker:
         self._reader = None
         self._lines = queue.Queue()
         self._closed = False
+        self.cleanup_verified = False
         self._spawn()
 
     def _spawn(self):
@@ -100,7 +101,23 @@ class PersistentWorker:
 
     def close(self):
         self._terminate()
+        self.cleanup_verified = False
+        if self._proc is not None:
+            try:
+                self._proc.stdin.close()
+            except Exception:
+                pass
+            try:
+                self._proc.stdout.close()
+            except Exception:
+                pass
         if self._job is not None:
+            try:
+                accounting = win.Accounting()
+                if win.api().QueryInformationJobObject(self._job, 1, c.byref(accounting), c.sizeof(accounting), None):
+                    self.cleanup_verified = accounting.ActiveProcesses == 0
+            except Exception:
+                pass
             try:
                 win.api().CloseHandle(self._job)
             except Exception:
@@ -132,9 +149,9 @@ class PersistentDeepLProvider(DeepLProviderSupervisor):
         latency = round((time.monotonic() - started) * 1000)
         if response is None:
             return {'status': 'timeout', 'payload': b'', 'latency_ms': latency,
-                    'assigned_before_resume': True, 'cleanup_verified': True, 'attempts': 1}
+                    'assigned_before_resume': True, 'cleanup_verified': worker.alive, 'attempts': 1}
         return {'status': 'ok', 'payload': response, 'latency_ms': latency,
-                'assigned_before_resume': True, 'cleanup_verified': True, 'attempts': 1}
+                'assigned_before_resume': True, 'cleanup_verified': worker.alive, 'attempts': 1}
 
     def cancel(self):
         if self._worker is not None:

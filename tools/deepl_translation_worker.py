@@ -60,9 +60,11 @@ def load_config(path):
     config = json.loads(raw, object_pairs_hook=pairs)
     required = {'schema_version', 'python_executable', 'provider_kind', 'endpoint',
                 'model_type', 'key_file', 'developer_trial_confirmed'}
-    if not isinstance(config, dict) or not required <= set(config) <= required | {'transport'} or type(config['schema_version']) is not int or config['schema_version'] != 1 or config['provider_kind'] != 'deepl':
+    if not isinstance(config, dict) or not required <= set(config) <= required | {'transport', 'context'} or type(config['schema_version']) is not int or config['schema_version'] != 1 or config['provider_kind'] != 'deepl':
         raise ValueError('config_schema')
     if config.get('transport', 'oneshot') not in {'oneshot', 'persistent'}:
+        raise ValueError('config_schema')
+    if config.get('context', 'on') not in {'on', 'off'}:
         raise ValueError('config_schema')
     if config['endpoint'] not in ENDPOINT_HOSTS or config['model_type'] not in ACTUAL_MODEL_TYPES or config['developer_trial_confirmed'] is not True:
         raise ValueError('developer_trial_required')
@@ -81,6 +83,7 @@ def fingerprint(config):
                    'source_language': 'EN', 'target_language': 'TR', 'text_items': 1,
                    'context_policy': 'earlier-confirmed-original-same-scene-v1',
                    'context_join': '\n', 'max_earlier_sources': MAX_EARLIER_SOURCES, 'max_body_bytes': MAX_BODY,
+                   'context_mode': config.get('context', 'on'),
                    'split_sentences': 'nonewlines',
                    'actual_model_policy': sorted(ACTUAL_MODEL_TYPES), 'unknown_actual_model': 'protocol_error',
                    'show_billed_characters': True, 'runtime_policy': 'single_attempt_v1',
@@ -107,6 +110,8 @@ def prepare_request(config, request):
     if value['provider_fingerprint'] != fingerprint(config):
         raise ValueError('provider_changed')
     history = [item['source_text'] for item in value['context']][-MAX_EARLIER_SOURCES:]
+    if config.get('context', 'on') == 'off':
+        history = []
     while len(encode_body(request_body(value['source_text'], history, config['model_type']))) > MAX_BODY:
         if not history:
             raise ValueError('input_too_long')

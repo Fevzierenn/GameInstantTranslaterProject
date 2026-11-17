@@ -81,6 +81,30 @@ class DeepLContracts(unittest.TestCase):
         value['binding'] = worker.digest({k: v for k, v in value.items() if k != 'binding'})
         with self.assertRaisesRegex(ValueError, 'input_too_long'): worker.prepare_request(cfg, value)
 
+    def test_context_off_sends_no_history_and_changes_fingerprint(self):
+        cfg = config(); on_fp = worker.fingerprint(cfg)
+        off_cfg = {**cfg, 'context': 'off'}; off_fp = worker.fingerprint(off_cfg)
+        self.assertNotEqual(on_fp, off_fp)
+        on_value = bound(cfg, ['Earlier one.', 'Earlier two.'])
+        self.assertEqual(worker.prepare_request(cfg, on_value)['sent_context_count'], 2)
+        off_value = bound(off_cfg, ['Earlier one.', 'Earlier two.'])
+        prepared_off = worker.prepare_request(off_cfg, off_value)
+        self.assertEqual(prepared_off['sent_context_count'], 0)
+        self.assertEqual(prepared_off['sent_context'], [])
+        self.assertEqual(prepared_off['source_text'], off_value['source_text'])
+
+    def test_config_context_policy_validation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'config.json'
+            for value, ok in [('on', True), ('off', True), ('maybe', False), (True, False)]:
+                cfg = {**config(), 'context': value}
+                path.write_text(json.dumps(cfg), encoding='utf-8')
+                if ok:
+                    self.assertEqual(worker.load_config(path)['context'], value)
+                else:
+                    with self.subTest(value=value), self.assertRaises(ValueError):
+                        worker.load_config(path)
+
     def test_explicit_free_host_and_private_key_family_match(self):
         cfg = config(); free = {**cfg, 'endpoint': worker.FREE_ENDPOINT}
         self.assertNotEqual(worker.fingerprint(cfg), worker.fingerprint(free))

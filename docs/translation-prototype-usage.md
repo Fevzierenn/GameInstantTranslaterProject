@@ -20,7 +20,9 @@ After setup, the current reviewed-source session can use DeepL:
 C:/Python314/python.exe tools/translation_review.py --manifest build/translation-prototype/gta-arguing-20261113/manifest.json --translations build/translation-prototype/gta-arguing-20261113/prepared-translations.local.json --provider-config D:/GameInstantTranslaterProject/build/translation-context/deepl.json
 ```
 
-Only explicit source confirmation sends the current English and bounded earlier-confirmed English history. Prepared Turkish is never a fallback. The request uses the new Developer host `api.deepl.com`, EN to TR and a `quality_optimized` goal; actual returned model type and duration are shown separately. Errors clear Turkish, preserve navigation and allow a fresh explicit confirmation. One request has an eight-second owned execution cap plus cleanup, with no retry, redirect, host/model or paid fallback. Review the [DeepL evidence boundary and frozen comparison instructions](deepl-provider.md) before claiming any quality or speed result.
+Only explicit source confirmation sends the current English and bounded earlier-confirmed English history (last four when context is on). Prepared Turkish is never a fallback. The request uses the configured host (`api-free.deepl.com` for a `:fx` free key; the Developer `api.deepl.com` host returned 403 for it), EN to TR and a configurable `quality_optimized`/`latency_optimized` model; actual returned model type and duration are shown separately.
+
+Context is a user setting: add `--context off` (or set `"context": "off"` in `deepl.json`) to send no earlier history; the default `on` keeps the last four confirmed lines. The panel title shows **Bağlam açık / kapalı**, and the launcher accepts `-Context on|off`. A persistent warm worker keeps one Job-contained process at a 2.5-second per-request deadline (~250 ms median), with no redirect, host/model or paid fallback. Errors clear Turkish, preserve navigation and allow a fresh explicit confirmation. Review the [DeepL evidence boundary and context A/B result](deepl-provider.md) before claiming any quality or speed result.
 
 ## Historical Gemini context-provider mode (disabled)
 

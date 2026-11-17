@@ -448,7 +448,11 @@ def provider_label(supervisor, completion=None):
     kind = getattr(supervisor, "provider_kind", None)
     name = {"gemini": "Gemini API", "ollama": "Yerel Qwen", "deepl": "DeepL API"}.get(kind, "Yerel model")
     if completion is None:
-        context = "Onaylı bağlam desteklenir" if getattr(supervisor, "context_capable", False) else "Bağlam kullanılmaz"
+        if getattr(supervisor, "context_capable", False):
+            mode = getattr(supervisor, "config", {}).get("context", "on")
+            context = "Bağlam açık" if mode == "on" else "Bağlam kapalı"
+        else:
+            context = "Bağlam kullanılmaz"
     else:
         context = (f"Bağlam kullanıldı ({completion['sent_context_count']})" if completion.get("context_used") else "Bağlam kullanılmadı")
     label = name + " · " + context
@@ -950,16 +954,32 @@ def run_panel(manifest_path, translations_path=None, requests_path=None, provide
     window.mainloop()
 
 
+def context_override_config(config_path, mode):
+    """Return a sibling temp config with the given context policy; caller removes it."""
+    config = read_json(config_path)
+    config["context"] = mode
+    config_path = Path(config_path)
+    temporary = config_path.parent / ("context-override-" + uuid.uuid4().hex + ".json")
+    temporary.write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
+    return temporary
+
+
 def main():
     parser = argparse.ArgumentParser(description="Review provisional local video OCR; explicit confirmation can invoke an optional isolated local translation provider.")
     parser.add_argument("--manifest", required=True, type=Path, help="video_review_export manifest.json, or growing manifest.partial.json with --follow")
     parser.add_argument("--translations", type=Path, help="Prepared translation schema v1 JSON")
     parser.add_argument("--requests", type=Path, help="Explicit output path for the currently confirmed request")
     parser.add_argument("--provider-config", type=Path, help="Explicit provider kind/configuration; never selected automatically")
+    parser.add_argument("--context", choices=["on", "off"], help="Override the provider context policy for this session (default: the config value, on)")
     parser.add_argument("--follow", action="store_true", help="Follow bounded growing continuous session")
     parser.add_argument("--validate-only", action="store_true", help="Validate bounded local files without opening Tk")
     args = parser.parse_args()
+    temporary = None
+    provider_config = args.provider_config
     try:
+        if args.context and provider_config:
+            temporary = context_override_config(provider_config, args.context)
+            provider_config = temporary
         if args.validate_only:
             manifest = load_manifest(args.manifest, follow=args.follow)
             if args.translations:
@@ -967,11 +987,14 @@ def main():
                 load_corrections(args.translations, manifest)
             print("Local review inputs validated; no source text logged.")
         else:
-            run_panel(args.manifest, args.translations, args.requests, args.provider_config, args.follow)
+            run_panel(args.manifest, args.translations, args.requests, provider_config, args.follow)
     except (ValueError, OSError, KeyError, TypeError) as exc:
         # Do not expose raw input text, paths or parser payloads in process logs.
         print(f"Review could not start ({type(exc).__name__}); check the local manifest, frames and prepared sidecar.", file=sys.stderr)
         return 2
+    finally:
+        if temporary is not None and temporary.exists():
+            temporary.unlink()
     return 0
 
 

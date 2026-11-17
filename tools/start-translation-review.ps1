@@ -5,6 +5,7 @@ param(
     [string]$Translations,
     [string]$Requests,
     [string]$ProviderConfig,
+    [ValidateSet('on', 'off')][string]$Context,
     [switch]$Follow,
     [switch]$ValidateOnly
 )
@@ -23,6 +24,7 @@ if ($Requests) {
 if ($ProviderConfig) {
     $arguments += @('--provider-config', (Resolve-Path -LiteralPath $ProviderConfig).Path)
 }
+if ($Context) { $arguments += @('--context', $Context) }
 if ($Follow) { $arguments += '--follow' }
 if ($ValidateOnly) {
     $arguments += '--validate-only'
