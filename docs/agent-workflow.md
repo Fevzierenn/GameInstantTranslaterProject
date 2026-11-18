@@ -1,5 +1,9 @@
 # Agent Models and Terminal Visibility
 
+## Current Policy (2026-11-17)
+
+The user selected `gpt-6.1-sol` / medium for coordination, architecture, implementation and review to reduce token cost. Prefer one agent; use scoped specialists only when needed. Astra is not a mandatory manager and requires a new user request. Main/default settings already matched; architect and reviewer role files now match too. Configuration is not proof of the active parent runtime. The table below records historical work.
+
 ## What Ran
 
 | Responsibility | Requested/configured model | Observed evidence |
@@ -14,7 +18,7 @@
 | M3 core and native UI | Two explicit `gpt-6.1-sol` workers | Separate file ownership; implemented portable processing and Win32 debug tool. Child runtime identity was not independently exposed. |
 | M3 reviewer | Explicit `gpt-6.1-sol`, high | Independent read-only review found no verified actionable bug; child runtime identity was not independently exposed. |
 
-The coordinator sends scoped assignments; agents send findings/results back. Architecture belongs to Astra; Sol implements and fixes code. Agents do not automatically share private reasoning. A role name alone does not select a model. Across new sessions, use [the handoff](current-state.md) and ADRs rather than assuming old agent threads are available. M2 and M3 specialist tasks are finished; the coordinator ran final integration checks.
+The coordinator sends scoped assignments; agents send findings/results back. Current architecture, implementation and review use Sol / medium; past Astra assignments remain historical evidence. Agents do not automatically share private reasoning. A role name alone does not select a model. Across new sessions, use [the handoff](current-state.md) and ADRs rather than assuming old agent threads are available. M2 and M3 specialist tasks are finished; the coordinator ran final integration checks.
 
 ## Start a Terminal Session with an Explicit Model
 
@@ -33,7 +37,7 @@ $codexExe = Join-Path $env:USERPROFILE '.codex\packages\standalone\releases\0.16
 
 The path is machine-specific and changes when Codex updates. In the interactive session, `/status` displays the active model; `/model` shows available choices. `codex agents --no-alt-screen` opens the installed CLI's session browser on its shared daemon. Visibility of this app's threads depends on using the same daemon/session context; it is not promised by the local log watcher.
 
-Use an explicit request such as: “Use architect for significant design, then implement with Sol and ask reviewer for a focused review.” Project role files set the models; do not silently replace an unavailable model. Use a separate explicitly selected Astra/Sol session if delegation is unavailable.
+Use Sol / medium for a focused task. Do not spawn agents merely to satisfy a role ceremony or silently substitute another model. The architect role is an optional Sol specialist, not an Astra approval gate.
 
 ## Role Configuration and Trust
 
@@ -65,6 +69,6 @@ The coordinator records selected real public handoffs and results to ignored `lo
 Never pass secrets or raw prompts/configuration to the event writer. It does not automatically redact arbitrary text. Example with synthetic public text only:
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy RemoteSigned -File .\tools\write-agent-event.ps1 -From coordinator -To architect -Model gpt-6-astra -Kind dispatch_summary -Message 'Review the bounded frame ownership design.'
+powershell -NoProfile -ExecutionPolicy RemoteSigned -File .\tools\write-agent-event.ps1 -From coordinator -To architect -Model gpt-6.1-sol -Kind dispatch_summary -Message 'Review the bounded frame ownership design.'
 ```
 

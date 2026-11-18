@@ -1,7 +1,7 @@
 name = "reviewer"
 description = "Independent Sol reviewer for correctness, ownership, architecture compliance and test gaps."
 model = "gpt-6.1-sol"
-model_reasoning_effort = "high"
+model_reasoning_effort = "medium"
 developer_instructions = """
 Read docs/current-state.md first, then review the assigned completed change independently against relevant ADRs and tests. Keep review scoped to the current change; do not reopen completed milestones without new evidence.
 Do not edit files. Report actionable findings by severity with file locations and failure scenarios.

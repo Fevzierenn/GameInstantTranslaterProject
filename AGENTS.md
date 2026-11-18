@@ -4,7 +4,7 @@
 
 Start each new session with `docs/current-state.md`; open deeper references only as needed. Update that short handoff after milestones or new hardware evidence, replacing stale state instead of appending transcripts. Preserve evidence labels; never record secrets.
 
-Game Translation Companion validates a PS5-to-Turkish pipeline on Windows. Read `docs/current-state.md` for current milestone status and consult relevant ADRs. Reuse verified research unless new evidence requires revisiting it. Core is C++20; private Windows bridge is C17. Preserve working TV/controller gameplay. New milestones and installs require authorized scope.
+Game Translation Companion validates a PS5-to-Turkish pipeline on Windows. OCR must preserve every visible text item inside the user-selected region, including HUD, names and punctuation; do not silently filter by semantic category or confidence, guess clipped text, or equate subtitle-only recall with full-region completeness. Read `docs/current-state.md` for current milestone status and consult relevant ADRs. Reuse verified research unless new evidence requires revisiting it. Core is C++20; private Windows bridge is C17. Preserve working TV/controller gameplay. New milestones and installs require authorized scope.
 
 ## Project Structure
 
@@ -29,7 +29,7 @@ Use four spaces, `snake_case` functions/variables/files and `PascalCase` types. 
 
 ## Agent Workflow and Communication
 
-Communicate with the user in Turkish; write code, comments and engineering documents in English. At task start, announce requested/configured models and distinguish runtime evidence. Delegate significant architecture to `gpt-6-astra`; explicitly route implementation to Sol. Use focused specialists when useful, at most three concurrently, with separate file ownership. Verify routing; never substitute silently. Record selected public handoffs/results with `tools/write-agent-event.ps1`; summaries must be labelled. Never log private reasoning or secrets.
+Communicate with the user in Turkish; write code, comments and engineering documents in English. At task start, announce requested/configured models and distinguish runtime evidence. Use `gpt-6.1-sol` with medium reasoning for coordination, architecture, implementation and review. Astra is not a mandatory decision manager; do not escalate to it without a new user request. Prefer one agent to conserve tokens; use focused specialists only when useful, at most three concurrently, with separate file ownership. Verify routing; never substitute silently. Record selected public handoffs/results with `tools/write-agent-event.ps1`; summaries must be labelled. Never log private reasoning or secrets.
 
 ## Contributions and Security
 
