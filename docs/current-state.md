@@ -28,7 +28,7 @@ Transport interruptions retained flushed prefixes and resumed only uncovered ran
 
 Validation: seven synthetic report/protocol tests,15 report-backend tests and15 persistent lifecycle tests pass through three focused CTest suites. Debug/Release configurations regenerated successfully; two new suites are registered. Earlier full86/86 Debug/Release results remain historical, not a claimed new full88-test run. No native source changed in this report task.
 
-NEXT: improve small/stylized detection/layout fidelity and measure the native latency stages before claiming real-time readiness. The sensitive profile is an exposed-data punctuation gain, not a live-region acceptance pass. Preserve per-request integrity/deadline policy unless a separately documented change is reviewed. Live acceptance still requires a newly confirmed game target and visible-source comparison; TV/controller continuity must be checked separately. Native Turkish translation remains unconnected; do not infer live acceptance from offline reports.
+NEXT: use the [release backlog and agent handoffs](roadmap.md#work-packages-and-ownership). OpenCode has recorded separate native OCR timing assignments. At inspection, provider, CLI and test changes were in the worktree and the latency run had no new verified result. Leave those files with the current owners (P0). Selected-region fidelity (P1) and the native DeepL contract/fake-worker integration (P2) can proceed in parallel. Live quality, end-to-end delay and TV/controller continuity require the integrated trial on a confirmed game target.
 
 ## Implemented Runtime
 
