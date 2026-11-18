@@ -131,6 +131,23 @@ if(WIN32 AND COMPANION_BUILD_VIDEO_VALIDATION AND COMPANION_BUILD_WINDOWS_OCR)
             add_test(NAME deepl_translation_tests COMMAND ${Python3_EXECUTABLE}
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/deepl_translation_tests.py")
             set_tests_properties(deepl_translation_tests PROPERTIES TIMEOUT 30)
+            if(WIN32)
+                add_test(NAME deepl_persistent_tests COMMAND ${Python3_EXECUTABLE}
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/deepl_persistent_tests.py")
+                set_tests_properties(deepl_persistent_tests PROPERTIES TIMEOUT 30)
+                add_test(NAME ocr_adaptive_probe_tests COMMAND ${Python3_EXECUTABLE}
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/ocr_adaptive_probe_tests.py")
+                set_tests_properties(ocr_adaptive_probe_tests PROPERTIES TIMEOUT 30)
+                add_test(NAME ocr_full_region_probe_tests COMMAND ${Python3_EXECUTABLE}
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/ocr_full_region_probe_tests.py")
+                set_tests_properties(ocr_full_region_probe_tests PROPERTIES TIMEOUT 30)
+                add_test(NAME ocr_local_candidate_backend_tests COMMAND ${Python3_EXECUTABLE}
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/ocr_local_candidate_backend_tests.py")
+                set_tests_properties(ocr_local_candidate_backend_tests PROPERTIES TIMEOUT 30)
+                add_test(NAME ocr_warm_candidate_backend_tests COMMAND ${Python3_EXECUTABLE}
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/ocr_warm_candidate_backend_tests.py")
+                set_tests_properties(ocr_warm_candidate_backend_tests PROPERTIES TIMEOUT 30)
+            endif()
         endif()
         add_test(NAME video_review_export_help COMMAND video_review_export --help)
         function(companion_review_rejection name expected)

@@ -1,5 +1,9 @@
 # Next Translation Acceptance
 
+Active priority: [restored local OCR](ocr-local-candidate-result.md) improves saved-frame recognition but remains outside the native viewer. Finish the bounded warm OCR adapter and verify live source quality before Turkish integration; no PS screen is needed for the current offline preparation.
+
+Current priority override (2026-11-17): follow [the delivery roadmap](roadmap.md). Worker lifecycle/deadline reporting was corrected on 2026-11-18 (15 local tests; five affected CTest entries each in Debug/Release). The exposed adaptive OCR diagnostic is now complete with no accepted candidate; see [results](ocr-adaptive-probe-result.md). User now requires all visible region text. The full-region layout comparison has no accepted candidate; follow [the updated result and next step](ocr-full-region-result.md). Warm transport timing does not establish full reliability or PS5 end-to-end latency. Model policy is Sol / medium, without a mandatory Astra manager. Older results below remain historical evidence.
+
 Current checkpoint: 2026-11-17 real DeepL inference runs on the free endpoint through a persistent warm worker (~250 ms). A Phase-1 live demo (video → continuous OCR → auto DeepL → Turkish timeline, 42 subtitles) proved the pipeline end-to-end but exposed **OCR source quality** as the real bottleneck. Context is a user setting (`context: on|off`, default on). [DeepL contract](deepl-provider.md), [live demo and OCR diagnosis](live-demo-ocr-diagnosis.md).
 
 1. Done: the user saved the key and confirmed the one-time 1,000,000-character free trial (not monthly). The key never appears in chat, tracked files or logs.

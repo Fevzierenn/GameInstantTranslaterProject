@@ -1,5 +1,9 @@
 # Phase-1 Live Demo and OCR Noise Diagnosis
 
+Latest scope: the user requires all visible text inside their region, including HUD/names. Subtitle-only negative counts below cannot justify discarding other real text. See [full-region results](ocr-full-region-result.md).
+
+Correction (2026-11-18): [direct crop inspection and the adaptive comparison](ocr-adaptive-probe-result.md) found only four target-subtitle positives in the twelve frames. In particular 63-64 contain no subtitle; later crops include an off-target HUD label. Earlier descriptions below of those frames as unreadable subtitles are superseded. No tested adaptive candidate improved both positive fidelity and negative rejection, so none was ported. Semantic cleanup/word repair remains unimplemented and must not erase genuine source text. Historical warm translation timing alone also does not establish transport reliability.
+
 Checkpoint: 2026-11-17. Translation is fast and reliable (~250 ms, persistent worker); the actual bottleneck for live use is **OCR source quality**, not translation. This document records the live demo, the diagnosis, and the exact next step.
 
 ## Phase-1 live demo
