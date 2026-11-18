@@ -5,6 +5,7 @@
 #include "companion/windows/window_capture_source.hpp"
 #ifdef COMPANION_REGIONS_OCR
 #include "companion/windows/tesseract_cli_provider.hpp"
+#include "companion/windows/local_ocr_provider.hpp"
 #endif
 #include "companion/ocr.hpp"
 #include "companion/subtitle_presentation.hpp"
@@ -43,7 +44,9 @@ struct App {
     std::unique_ptr<OcrScheduler> ocr;
     std::unique_ptr<SubtitlePresentation> subtitle_presentation;
     std::function<std::chrono::steady_clock::time_point()> presentation_now=[] { return std::chrono::steady_clock::now(); };
-    bool closing=false, subtitle_mode=false, single_selection=true;
+    bool closing=false, subtitle_mode=false, single_selection=true, local_engine=false;
+    std::chrono::milliseconds ocr_display_ttl{1500};
+    std::shared_ptr<std::atomic<int>> local_readiness=std::make_shared<std::atomic<int>>(0);
     OcrPreparationProfile preparation_profile=OcrPreparationProfile::baseline;
     bool subtitle_sampled=false;
     std::uint64_t subtitle_sequence=0, subtitle_seen_sequence=0;
@@ -149,7 +152,7 @@ struct App {
         live_diagnostic_started=false; live_sample_time={}; live_diagnostic_time={};
     }
     bool action_ready() const {
-        return !closing && !fatal_error && displayed() && ((mode==Mode::content && config.content.width>0 && config.content.height>0)
+        return !closing && !fatal_error && (!local_engine || local_readiness->load()==1) && displayed() && ((mode==Mode::content && config.content.width>0 && config.content.height>0)
             || (mode==Mode::regions && !config.regions.empty()));
     }
     void sync_action() {
@@ -233,6 +236,7 @@ struct App {
         if(subtitle_mode && !config.regions.empty()) {
             SubtitlePresentationOptions options;
             options.now=presentation_now;
+            options.display_ttl=ocr_display_ttl;
             subtitle_presentation=std::make_unique<SubtitlePresentation>(options);
             const auto identity=ocr->region_state(0).identity;
             subtitle_presentation->configure(identity.session_id,identity.generation,identity.ocr_epoch,config.regions.size());
@@ -275,6 +279,7 @@ struct App {
         if(key=='C') edit(true);
         if(key=='R' && config.content.width>0) edit(false);
         if(key==VK_BACK && mode==Mode::regions && !config.regions.empty()) { config.regions.pop_back(); refresh_selection_preview(); message=L"Son b\u00f6lge silindi; yeni bir b\u00f6lge se\u00e7ebilirsiniz"; }
+        if(single_selection && key==VK_RETURN && !action_ready()) return;
         if(key==VK_RETURN && displayed()) {
             if(mode==Mode::content && config.content.width>0) { mode=Mode::regions; message=L"Fareyle altyaz\u0131n\u0131n bulundu\u011fu alan\u0131 se\u00e7in; ard\u0131ndan Ba\u015flat d\u00fc\u011fmesine t\u0131klay\u0131n"; }
             else if(mode==Mode::regions && config.regions.empty()) {
@@ -369,6 +374,7 @@ struct App {
             if(auto frame=source->take_latest()) accept(std::move(frame));
             if(source->state()!=SourceState::running) { pipeline.reset(); clear_outputs(); frozen.reset(); preview.reset(); config={}; mode=Mode::content; const auto error = source->error_info(); message=L"G\u00f6r\u00fcnt\u00fc alma durdu: kategori="+std::to_wstring(static_cast<int>(error.category))+L" kod="+std::to_wstring(error.native_code)+L" a\u015fama="+std::to_wstring(error.native_stage); sync_action(); KillTimer(window,1); }
         }
+        if(local_engine) sync_action();
         InvalidateRect(window,nullptr,FALSE);
     }
     static std::wstring wide_text(const std::string& text) {
@@ -484,10 +490,11 @@ struct App {
         RECT client{};GetClientRect(window,&client); FillRect(dc,&client,static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH))); SetTextColor(dc,RGB(240,240,240));SetBkMode(dc,TRANSPARENT);
         auto text=[&](int x,int y,const std::wstring& s,int height=20){ RECT bounds{x,y,client.right-12,y+height}; DrawTextW(dc,s.c_str(),static_cast<int>(s.size()),&bounds,DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX); };
         if(single_selection) {
-            text(12,8,L"Oyun OCR denemesi - tek alan",26);
+            text(12,8,local_engine?L"Yerel OCR - tek alan":L"Tesseract OCR - tek alan",26);
             text(12,38,mode==Mode::running?L"Se\u00e7ti\u011finiz alan okunuyor. Yeni alan i\u00e7in R tu\u015funa bas\u0131n.":
                 L"1. Okunacak alan\u0131 fareyle \u00e7izin.  2. OCR ba\u015flat d\u00fc\u011fmesine t\u0131klay\u0131n.",24);
-            text(12,68,message,24);
+            text(12,68,local_engine && local_readiness->load()==0?L"Yerel OCR haz\u0131rlan\u0131yor; birka\u00e7 saniye bekleyin...":
+                local_engine && local_readiness->load()==2?L"Yerel OCR a\u00e7\u0131lamad\u0131; yap\u0131land\u0131rmay\u0131 kontrol edip pencereyi yeniden a\u00e7\u0131n.":message,24);
             text(12,98,L"T\u00fcm yaz\u0131lar\u0131 se\u00e7imin i\u00e7inde b\u0131rak\u0131n. R: yeniden se\u00e7 | Esc: kapat",24);
             text(360,138,L"Deneysel OCR; T\u00fcrk\u00e7e \u00e7eviri hen\u00fcz ba\u011fl\u0131 de\u011fil.",24);
         } else {
@@ -686,6 +693,10 @@ void single_selection_test(App& a) {
     a.begin_drag(point);
     SendMessageW(a.window,WM_SIZE,0,MAKELPARAM(1080,850));
     require(!a.dragging && !a.frozen && a.config.regions.size()==1,"Resize left a frozen drag or lost selection");
+    a.local_engine=true;
+    a.key(VK_RETURN);
+    require(a.mode==Mode::regions && !a.pipeline.configured(),"Enter bypassed model startup readiness");
+    a.local_readiness->store(1);
     a.primary();
     require(a.mode==Mode::running && a.pipeline.configured() && a.config.regions.size()==1,
         "Single start failed to configure one region");
@@ -696,7 +707,7 @@ void single_selection_test(App& a) {
     require(a.config.regions.empty() && a.config.content.width==1 && !a.frozen,
         "Source change retained old calibration");
     // Restore the legacy internal multi-region contract harness, not a user flow.
-    a.single_selection=false; a.mode=Mode::content; a.config={}; a.preview.reset(); a.frozen.reset();
+    a.single_selection=false; a.local_engine=false; a.mode=Mode::content; a.config={}; a.preview.reset(); a.frozen.reset();
     a.pipeline.reset(); a.clear_outputs(); a.observed_session=0; a.observed_width=0; a.observed_height=0;
     a.observations=0; a.sync_action();
     std::cout<<"single_selection_checks=passed"<<std::endl;
@@ -1089,7 +1100,7 @@ int main(int argc,char** argv) {
         auto wide_values=CommandLineToArgvW(GetCommandLineW(),&wide_count);
         struct ArgumentsGuard { LPWSTR* values; ~ArgumentsGuard(){if(values) LocalFree(values);} } arguments_guard{wide_values};
         if(!wide_values || wide_count!=argc) throw std::runtime_error("Command line parsing failed");
-        std::filesystem::path ocr_executable,ocr_tessdata;
+        std::filesystem::path ocr_executable,ocr_tessdata,local_python,local_bootstrap,local_config;
         bool demo=false,self=false,engine_test=false,run=false,subtitle_mode=false,subtitle_prepare=false;DWORD pid=0;std::uintptr_t hwnd=0;
         auto preparation_profile=OcrPreparationProfile::baseline;
         for(int i=1;i<argc;++i) {
@@ -1097,13 +1108,14 @@ int main(int argc,char** argv) {
             if(f=="--help" && argc==2) {
                 std::cout<<"regions_debug --demo | --pid <chiaki.exe PID> [--hwnd <decimal HWND>] | --self-test --run\n"
                     "Generated real-engine UI check: --demo-ocr-test --run with both OCR paths. Optional subtitle flags; no capture.\n"
+                    "Local OCR: --ocr-local-python <base-python> --ocr-local-bootstrap <frozen-bootstrap> --ocr-local-config <frozen-config>\n"
                     "Optional OCR: --ocr-executable <absolute-local-exe> --ocr-tessdata <absolute-local-directory>\n"
                     "Experimental: --ocr-subtitle-mode (paired OCR paths required; sampled ROI, temporal agreement).\n"
                     "Optional --ocr-subtitle-prepare requires subtitle mode; experimental glyph_union_v2 for bright-on-dark 1080p.\n"
                     "Or --ocr-subtitle-profile <glyph_union_v2|glyph_mask_v3>; explicit experimental profile, requires subtitle mode.\n"
                     "Preparation selectors cannot repeat or combine; profiles do not establish text correctness.\n"
                     "Requires an OCR-enabled build and an explicitly verified engine/model. No engine discovery.\n"
-                    "C: content calibration; R: regions; drag then Enter; Backspace; Esc. No saved images/settings.\n";
+                    "Draw one region directly, then start; R/C: reselect; Esc: close. No saved images/settings.\n";
                 return 0;
             }
             if(f=="--demo"&&!demo) demo=true;
@@ -1138,6 +1150,16 @@ int main(int argc,char** argv) {
                 subtitle_mode=true;
 #endif
             }
+            else if(f=="--ocr-local-python" || f=="--ocr-local-bootstrap" || f=="--ocr-local-config") {
+#ifndef COMPANION_REGIONS_OCR
+                throw std::invalid_argument("OCR is disabled in this build");
+#else
+                auto& path=f=="--ocr-local-python"?local_python:(f=="--ocr-local-bootstrap"?local_bootstrap:local_config);
+                if(!path.empty()) throw std::invalid_argument("Unknown or repeated option");
+                if(++i>=argc || !*wide_values[i]) throw std::invalid_argument("Missing OCR path");
+                path=wide_values[i];
+#endif
+            }
             else if(f=="--ocr-executable" || f=="--ocr-tessdata") {
 #ifndef COMPANION_REGIONS_OCR
                 throw std::invalid_argument("OCR is disabled in this build");
@@ -1158,6 +1180,11 @@ int main(int argc,char** argv) {
             } else throw std::invalid_argument("Unknown or repeated option");
         }
         if(subtitle_prepare && !subtitle_mode) throw std::invalid_argument("Subtitle preparation requires subtitle mode");
+        const bool local_requested=!local_python.empty() || !local_bootstrap.empty() || !local_config.empty();
+        if(local_requested && (local_python.empty() || local_bootstrap.empty() || local_config.empty()))
+            throw std::invalid_argument("All three local OCR paths are required");
+        if(local_requested && (!ocr_executable.empty() || !ocr_tessdata.empty() || subtitle_prepare || self || engine_test))
+            throw std::invalid_argument("Local OCR cannot combine with Tesseract paths, preparation or engine tests");
         if(ocr_executable.empty()!=ocr_tessdata.empty()) throw std::invalid_argument("Both OCR paths are required together");
         auto absolute_local=[](const std::filesystem::path& path) {
             const auto& value=path.native();
@@ -1166,22 +1193,35 @@ int main(int argc,char** argv) {
         };
         if(!ocr_executable.empty() && (!absolute_local(ocr_executable) || !absolute_local(ocr_tessdata)))
             throw std::invalid_argument("OCR paths must be absolute local paths");
+        if(local_requested && (!absolute_local(local_python) || !absolute_local(local_bootstrap) || !absolute_local(local_config)))
+            throw std::invalid_argument("OCR paths must be absolute local paths");
         if(self && !ocr_executable.empty()) throw std::invalid_argument("Self-test uses a fake provider; real engine paths are not accepted");
         if((self||engine_test)!=run || (self&&engine_test) || ((self||engine_test)&&(demo||pid||hwnd)) || (demo&&(pid||hwnd)) || (!demo&&!self&&!engine_test&&!pid) || (hwnd&&!pid))throw std::invalid_argument("Use --demo, explicit --pid [--hwnd], or --self-test --run");
         if(engine_test && ocr_executable.empty()) throw std::invalid_argument("Generated engine UI test requires both explicit OCR paths");
-        if(subtitle_mode && ocr_executable.empty()) throw std::invalid_argument("Subtitle mode requires both explicit OCR paths");
+        if(subtitle_mode && ocr_executable.empty() && !local_requested) throw std::invalid_argument("Subtitle mode requires both explicit OCR paths");
         Runtime runtime;App app;app.single_selection=!(self||engine_test); if(app.single_selection) { app.mode=Mode::regions; app.config.content={0,0,1,1}; } app.demo=demo||self||engine_test; app.subtitle_mode=subtitle_mode; app.preparation_profile=preparation_profile;
 #ifdef COMPANION_REGIONS_OCR
-        if(!ocr_executable.empty()) {
+        if(!ocr_executable.empty() || local_requested) {
             companion::windows::TesseractCliOptions options{ocr_executable,ocr_tessdata};
             OcrSchedulerOptions scheduler_options;
             scheduler_options.preparation_profile=preparation_profile;
             if(subtitle_mode) {
                 scheduler_options.admission_policy=OcrAdmissionPolicy::subtitle_latest_pending;
-                scheduler_options.max_recognition_age=std::chrono::milliseconds(1500);
-                scheduler_options.display_ttl=std::chrono::milliseconds(1500);
+                scheduler_options.max_recognition_age=std::chrono::milliseconds(local_requested?3500:1500);
+                scheduler_options.display_ttl=scheduler_options.max_recognition_age;
             }
-            app.ocr=std::make_unique<OcrScheduler>([options] { return std::make_unique<companion::windows::TesseractCliProvider>(options); },scheduler_options);
+            app.local_engine=local_requested;
+            app.ocr_display_ttl=scheduler_options.display_ttl;
+            companion::windows::LocalOcrOptions local_options{local_python,local_bootstrap,local_config};
+            const auto readiness=app.local_readiness;
+            app.ocr=std::make_unique<OcrScheduler>([options,local_options,local_requested,readiness]() -> std::unique_ptr<OcrProvider> {
+                if(local_requested) {
+                    auto provider=std::make_unique<companion::windows::LocalOcrProvider>(local_options);
+                    readiness->store(provider->available()?1:2);
+                    return provider;
+                }
+                return std::make_unique<companion::windows::TesseractCliProvider>(options);
+            },scheduler_options);
             std::cout<<"ocr_preparation="<<(preparation_profile==OcrPreparationProfile::glyph_mask_v3?"glyph_mask_v3":
                 preparation_profile==OcrPreparationProfile::glyph_union_v2?"glyph_union_v2":"baseline")
                 <<" admission="<<(subtitle_mode?"subtitle_latest_pending":"stable")<<" quality=unverified"<<std::endl;

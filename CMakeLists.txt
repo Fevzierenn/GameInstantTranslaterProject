@@ -51,10 +51,14 @@ endif()
 
 option(COMPANION_BUILD_WINDOWS_OCR "Build optional Windows Tesseract CLI adapter (no engine included)" OFF)
 if(WIN32 AND COMPANION_BUILD_WINDOWS_OCR)
-    add_library(companion_windows_ocr src/adapters/windows/tesseract_cli_provider.cpp)
+    add_library(companion_windows_ocr src/adapters/windows/tesseract_cli_provider.cpp
+        src/adapters/windows/local_ocr_provider.cpp)
     target_link_libraries(companion_windows_ocr PUBLIC companion_core PRIVATE bcrypt)
     target_compile_definitions(companion_windows_ocr PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
     companion_warnings(companion_windows_ocr)
+    add_executable(local_ocr_fixture_cli apps/ocr_fixture_cli/local_main.cpp)
+    target_link_libraries(local_ocr_fixture_cli PRIVATE companion_windows_ocr shell32)
+    companion_warnings(local_ocr_fixture_cli)
     add_executable(ocr_fixture_cli apps/ocr_fixture_cli/main.cpp)
     target_link_libraries(ocr_fixture_cli PRIVATE companion_windows_ocr gdi32 shell32)
     target_compile_definitions(ocr_fixture_cli PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
@@ -62,6 +66,10 @@ if(WIN32 AND COMPANION_BUILD_WINDOWS_OCR)
     if(BUILD_TESTING)
         # Real-engine fixtures require explicit --run and local dependency paths;
         # ordinary CTest only exercises help/parser rejection, without an engine.
+        add_test(NAME local_ocr_fixture_cli_help COMMAND local_ocr_fixture_cli --help)
+        add_test(NAME local_ocr_fixture_requires_run COMMAND ${CMAKE_COMMAND}
+            "-DCLI=$<TARGET_FILE:local_ocr_fixture_cli>" "-DEXPECTED=explicit_run_and_four_paths_required"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/expect_cli_failure.cmake")
         add_test(NAME ocr_fixture_cli_help COMMAND ocr_fixture_cli --help)
         add_test(NAME ocr_fixture_cli_requires_flags COMMAND ${CMAKE_COMMAND}
             "-DCLI=$<TARGET_FILE:ocr_fixture_cli>"
@@ -77,6 +85,15 @@ if(WIN32 AND COMPANION_BUILD_WINDOWS_OCR)
             "-DCLI_ARGS=--run;--executable;relative.exe;--tessdata;relative"
             "-DEXPECTED=Executable and tessdata paths must be absolute local paths"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/expect_cli_failure.cmake")
+        add_executable(local_ocr_fake_child tests/local_ocr_fake_child.cpp)
+        target_link_libraries(local_ocr_fake_child PRIVATE shell32)
+        target_compile_features(local_ocr_fake_child PRIVATE cxx_std_20)
+        companion_warnings(local_ocr_fake_child)
+        add_executable(local_ocr_provider_tests tests/local_ocr_provider_tests.cpp)
+        target_link_libraries(local_ocr_provider_tests PRIVATE companion_windows_ocr)
+        companion_warnings(local_ocr_provider_tests)
+        add_test(NAME local_ocr_provider_tests COMMAND local_ocr_provider_tests $<TARGET_FILE:local_ocr_fake_child>)
+        set_tests_properties(local_ocr_provider_tests PROPERTIES TIMEOUT 45)
         add_executable(ocr_fake_child tests/ocr_fake_child.cpp)
         target_link_libraries(ocr_fake_child PRIVATE shell32)
         target_compile_features(ocr_fake_child PRIVATE cxx_std_20)
@@ -147,6 +164,9 @@ if(WIN32 AND COMPANION_BUILD_VIDEO_VALIDATION AND COMPANION_BUILD_WINDOWS_OCR)
                 add_test(NAME ocr_warm_candidate_backend_tests COMMAND ${Python3_EXECUTABLE}
                     "${CMAKE_CURRENT_SOURCE_DIR}/tests/ocr_warm_candidate_backend_tests.py")
                 set_tests_properties(ocr_warm_candidate_backend_tests PROPERTIES TIMEOUT 30)
+                add_test(NAME ocr_stream_candidate_backend_tests COMMAND ${Python3_EXECUTABLE}
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/ocr_stream_candidate_backend_tests.py")
+                set_tests_properties(ocr_stream_candidate_backend_tests PROPERTIES TIMEOUT 30)
             endif()
         endif()
         add_test(NAME video_review_export_help COMMAND video_review_export --help)
@@ -245,6 +265,11 @@ if(WIN32 AND COMPANION_BUILD_WINDOWS_CAPTURE)
                 "-DEXPECTED=${expected}"
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/expect_cli_failure.cmake")
         endfunction()
+        if(COMPANION_BUILD_WINDOWS_OCR)
+        companion_regions_rejection(regions_debug_local_requires_three_paths "All three local OCR paths are required" --demo --ocr-local-config C:/missing.json)
+        companion_regions_rejection(regions_debug_local_rejects_relative "OCR paths must be absolute local paths" --demo --ocr-local-python python.exe --ocr-local-bootstrap b.py --ocr-local-config c.json)
+        companion_regions_rejection(regions_debug_local_rejects_mask "Local OCR cannot combine with Tesseract paths, preparation or engine tests" --demo --ocr-local-python C:/python.exe --ocr-local-bootstrap C:/b.py --ocr-local-config C:/c.json --ocr-subtitle-mode --ocr-subtitle-profile glyph_mask_v3)
+        endif()
         set(regions_mode_error "Use --demo, explicit --pid [--hwnd], or --self-test --run")
         companion_regions_rejection(regions_debug_requires_mode "${regions_mode_error}")
         companion_regions_rejection(regions_debug_self_test_requires_run "${regions_mode_error}" --self-test)

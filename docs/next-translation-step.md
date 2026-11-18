@@ -1,6 +1,6 @@
 # Next Translation Acceptance
 
-Active priority: [restored local OCR](ocr-local-candidate-result.md) improves saved-frame recognition but remains outside the native viewer. Finish the bounded warm OCR adapter and verify live source quality before Turkish integration; no PS screen is needed for the current offline preparation.
+Active priority: [restored local OCR](ocr-local-candidate-result.md) improves saved-frame recognition but remains outside the native viewer. The opt-in warm adapter now passes native saved-frame fixtures; next confirm a current PS target and verify live source quality using -OcrEngine local before Turkish integration. See [runtime results](local-ocr-runtime.md).
 
 Current priority override (2026-11-17): follow [the delivery roadmap](roadmap.md). Worker lifecycle/deadline reporting was corrected on 2026-11-18 (15 local tests; five affected CTest entries each in Debug/Release). The exposed adaptive OCR diagnostic is now complete with no accepted candidate; see [results](ocr-adaptive-probe-result.md). User now requires all visible region text. The full-region layout comparison has no accepted candidate; follow [the updated result and next step](ocr-full-region-result.md). Warm transport timing does not establish full reliability or PS5 end-to-end latency. Model policy is Sol / medium, without a mandatory Astra manager. Older results below remain historical evidence.
 
