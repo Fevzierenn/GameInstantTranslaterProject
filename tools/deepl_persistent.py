@@ -23,7 +23,13 @@ CLEANUP_SECONDS = 3
 class PersistentWorker:
     """Sequential requests only. close runs on an owner/cleanup thread, never Tk."""
 
-    def __init__(self, command):
+    def __init__(self, command, *, memory_bytes=None, process_limit=2, max_request_bytes=32768):
+        if (memory_bytes is not None and not 1 <= memory_bytes <= 512 * 1024 * 1024
+                or process_limit not in (1, 2) or not 1 <= max_request_bytes <= 9 * 1024 * 1024):
+            raise ValueError('worker_bounds')
+        self.memory_bytes = memory_bytes
+        self.process_limit = process_limit
+        self.max_request_bytes = max_request_bytes
         self.command = [str(part) for part in command]
         self._job = None
         self._process = win.ProcessInfo()
@@ -48,7 +54,10 @@ class PersistentWorker:
         self._job = win.checked(k.CreateJobObjectW(None, None))
         limits = win.ExtendedLimits()
         limits.BasicLimitInformation.LimitFlags = 0x2000 | 0x8
-        limits.BasicLimitInformation.ActiveProcessLimit = 2
+        limits.BasicLimitInformation.ActiveProcessLimit = self.process_limit
+        if self.memory_bytes is not None:
+            limits.BasicLimitInformation.LimitFlags |= 0x200
+            limits.JobMemoryLimit = self.memory_bytes
         win.checked(k.SetInformationJobObject(self._job, 9, c.byref(limits), c.sizeof(limits)))
         security = win.Security(c.sizeof(win.Security), None, True)
         pipes = []
@@ -131,7 +140,7 @@ class PersistentWorker:
 
     def request(self, payload, timeout, cancel=None):
         """Deadline includes pipe writes; teardown has a separate bounded budget."""
-        if len(payload) > 32768 or timeout <= 0:
+        if len(payload) > self.max_request_bytes or timeout <= 0:
             raise ValueError('request_bound')
         deadline = time.monotonic() + timeout
         self.last_status = 'backend_error'
