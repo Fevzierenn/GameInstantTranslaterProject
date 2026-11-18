@@ -43,7 +43,7 @@ struct App {
     std::unique_ptr<OcrScheduler> ocr;
     std::unique_ptr<SubtitlePresentation> subtitle_presentation;
     std::function<std::chrono::steady_clock::time_point()> presentation_now=[] { return std::chrono::steady_clock::now(); };
-    bool closing=false, subtitle_mode=false;
+    bool closing=false, subtitle_mode=false, single_selection=true;
     OcrPreparationProfile preparation_profile=OcrPreparationProfile::baseline;
     bool subtitle_sampled=false;
     std::uint64_t subtitle_sequence=0, subtitle_seen_sequence=0;
@@ -92,10 +92,12 @@ struct App {
     Rect viewport() const {
         RECT client{}; GetClientRect(window,&client);
         const auto& frame=displayed(); if(!frame) return {0,0,0,0};
-        const double w=std::max(1L,client.right-24), h=std::max(1L,client.bottom-505);
+        const double top=single_selection?178.0:208.0;
+        const double reserve=single_selection?(mode==Mode::running?280.0:18.0):297.0;
+        const double w=std::max(1L,client.right-24), h=std::max(1.0,client.bottom-top-reserve);
         const auto& m=frame->metadata();
         const double scale=std::min(w/static_cast<double>(m.width),h/static_cast<double>(m.height));
-        return {12+(w-m.width*scale)/2,208+(h-m.height*scale)/2,m.width*scale,m.height*scale};
+        return {12+(w-m.width*scale)/2,top+(h-m.height*scale)/2,m.width*scale,m.height*scale};
     }
     Rect content_display() const {
         const auto v = viewport();
@@ -112,7 +114,8 @@ struct App {
     }
     static bool inside(POINT p,Rect r) { return p.x>=r.x && p.y>=r.y && p.x<=r.x+r.w && p.y<=r.y+r.h; }
     void begin_drag(POINT p) {
-        if(closing || mode==Mode::running || !frozen || !inside(p,selectable())) return;
+        if(closing || mode==Mode::running || !displayed() || !inside(p,selectable())) return;
+        if(single_selection) frozen=preview;
         dragging=true; start=finish=p; SetCapture(window);
     }
     void move_drag(POINT p) { if(dragging) { finish=p; InvalidateRect(window,nullptr,FALSE); } }
@@ -121,15 +124,17 @@ struct App {
         dragging=false; ReleaseCapture(); finish=p;
         const auto r=selectable();
         // Reject outside endpoints consistently; never extrapolate into chrome or bars.
-        if(!inside(p,r)) { message=L"Se\u00e7im kabul edilmedi: oyun alan\u0131n\u0131n i\u00e7inde b\u0131rak\u0131n"; return; }
+        if(!inside(p,r)) { if(single_selection) frozen.reset(); message=L"Se\u00e7im kabul edilmedi: oyun alan\u0131n\u0131n i\u00e7inde b\u0131rak\u0131n"; return; }
         const double x=std::min(start.x,p.x), y=std::min(start.y,p.y);
         const double w=std::abs(start.x-p.x), h=std::abs(start.y-p.y);
-        if(w<2 || h<2) { message=L"Se\u00e7im \u00e7ok k\u00fc\u00e7\u00fck; daha b\u00fcy\u00fck bir dikd\u00f6rtgen \u00e7izin"; return; }
+        if(w<2 || h<2) { if(single_selection) frozen.reset(); message=L"Se\u00e7im \u00e7ok k\u00fc\u00e7\u00fck; daha b\u00fcy\u00fck bir dikd\u00f6rtgen \u00e7izin"; return; }
         NormalizedRegion n{(x-r.x)/r.w,(y-r.y)/r.h,w/r.w,h/r.h};
         if(mode==Mode::content) { config.content=n; message=L"Oyun alan\u0131 se\u00e7ildi. Devam etmek i\u00e7in a\u015fa\u011f\u0131daki d\u00fc\u011fmeye t\u0131klay\u0131n"; }
+        else if(single_selection) { config.regions.assign(1,n); message=L"Alan se\u00e7ildi. OCR ba\u015flat d\u00fc\u011fmesine t\u0131klay\u0131n"; }
         else if(config.regions.size()<3) { config.regions.push_back(n); message=L"Altyaz\u0131 b\u00f6lgesi se\u00e7ildi. Ba\u015flat d\u00fc\u011fmesine t\u0131klay\u0131n veya ba\u015fka b\u00f6lge se\u00e7in"; }
         else message=L"En fazla 3 b\u00f6lge se\u00e7ilebilir. Backspace son b\u00f6lgeyi siler";
         refresh_selection_preview();
+        if(single_selection) frozen.reset();
         sync_action();
         InvalidateRect(window,nullptr,FALSE);
     }
@@ -144,7 +149,7 @@ struct App {
         live_diagnostic_started=false; live_sample_time={}; live_diagnostic_time={};
     }
     bool action_ready() const {
-        return !closing && !fatal_error && frozen && ((mode==Mode::content && config.content.width>0 && config.content.height>0)
+        return !closing && !fatal_error && displayed() && ((mode==Mode::content && config.content.width>0 && config.content.height>0)
             || (mode==Mode::regions && !config.regions.empty()));
     }
     void sync_action() {
@@ -154,9 +159,10 @@ struct App {
             diagnostic_started=true; diagnostic_mode=mode; diagnostic_regions=config.regions.size();
         }
         if (!primary_action) return;
-        SetWindowTextW(primary_action, mode==Mode::content ? L"Oyun alan\u0131n\u0131 onayla >" :
+        SetWindowTextW(primary_action, single_selection ? (mode==Mode::running?L"OCR \u00e7al\u0131\u015f\u0131yor":L"OCR ba\u015flat") : mode==Mode::content ? L"Oyun alan\u0131n\u0131 onayla >" :
             mode==Mode::regions ? L"Se\u00e7ilen b\u00f6lgelerle ba\u015flat >" : L"\u0130zleme \u00e7al\u0131\u015f\u0131yor");
         EnableWindow(primary_action, action_ready());
+        layout_text();
     }
     void primary() {
         if (!action_ready()) return;
@@ -256,9 +262,11 @@ struct App {
     void edit(bool content) {
         if(!preview) return;
         pipeline.reset(); clear_outputs(); frozen=preview; dragging=false; ReleaseCapture();
-        mode=content?Mode::content:Mode::regions;
-        if(content) config.content={0,0,0,0};
+        mode=single_selection?Mode::regions:(content?Mode::content:Mode::regions);
+        if(single_selection) { config.content={0,0,1,1}; frozen.reset(); }
+        else if(content) config.content={0,0,0,0};
         config.regions.clear(); message=content?L"Fareyle oyun g\u00f6r\u00fcnt\u00fcs\u00fcn\u00fc \u00e7evreleyen bir dikd\u00f6rtgen \u00e7izin":L"Fareyle altyaz\u0131n\u0131n bulundu\u011fu alan\u0131 se\u00e7in (en fazla 3 b\u00f6lge)";
+        if(single_selection) message=L"Okunacak alan\u0131 oyun g\u00f6r\u00fcnt\u00fcs\u00fc \u00fczerinde \u00e7izin";
         sync_action();
     }
     void key(WPARAM key) {
@@ -267,13 +275,13 @@ struct App {
         if(key=='C') edit(true);
         if(key=='R' && config.content.width>0) edit(false);
         if(key==VK_BACK && mode==Mode::regions && !config.regions.empty()) { config.regions.pop_back(); refresh_selection_preview(); message=L"Son b\u00f6lge silindi; yeni bir b\u00f6lge se\u00e7ebilirsiniz"; }
-        if(key==VK_RETURN && frozen) {
+        if(key==VK_RETURN && displayed()) {
             if(mode==Mode::content && config.content.width>0) { mode=Mode::regions; message=L"Fareyle altyaz\u0131n\u0131n bulundu\u011fu alan\u0131 se\u00e7in; ard\u0131ndan Ba\u015flat d\u00fc\u011fmesine t\u0131klay\u0131n"; }
             else if(mode==Mode::regions && config.regions.empty()) {
                 message=L"\u00d6nce altyaz\u0131n\u0131n bulundu\u011fu alan\u0131 se\u00e7in";
             }
             else if(mode==Mode::regions) {
-                const auto& m=frozen->metadata(); config.session_id=m.session_id; config.frame_width=m.width; config.frame_height=m.height;
+                const auto& m=displayed()->metadata(); config.session_id=m.session_id; config.frame_width=m.width; config.frame_height=m.height;
                 pipeline.configure(config); run_events=0; frozen.reset(); mode=Mode::running;
                 configure_ocr();
                 message=L"\u0130zleme ba\u015flad\u0131. Hen\u00fcz kararl\u0131 de\u011fi\u015fim yok; canl\u0131 b\u00f6lgeler a\u015fa\u011f\u0131da";
@@ -325,10 +333,15 @@ struct App {
         if (observations==1) std::cout << "first_frame_observed" << std::endl;
         const bool changed=observed_session && (observed_session!=m.session_id || observed_width!=m.width || observed_height!=m.height);
         observed_session=m.session_id; observed_width=m.width; observed_height=m.height;
-        if(changed) { pipeline.reset(); frozen.reset(); config={}; clear_outputs(); mode=Mode::content; dragging=false; ReleaseCapture(); message=L"Kaynak boyutu veya oturumu de\u011fi\u015fti; oyun alan\u0131n\u0131 yeniden se\u00e7in"; }
+        if(changed) { pipeline.reset(); frozen.reset(); config={}; clear_outputs(); mode=single_selection?Mode::regions:Mode::content; if(single_selection) config.content={0,0,1,1}; dragging=false; ReleaseCapture(); message=L"Kaynak boyutu veya oturumu de\u011fi\u015fti; oyun alan\u0131n\u0131 yeniden se\u00e7in"; }
         // While editing, retain one immutable frozen frame and promptly discard incoming frames.
-        if(frozen) return;
+        if(frozen && !single_selection) return;
         preview=std::move(frame);
+        if(single_selection && mode!=Mode::running) {
+            config.content={0,0,1,1}; mode=Mode::regions;
+            if(config.regions.empty()) message=L"Okunacak alan\u0131 g\u00f6r\u00fcnt\u00fc \u00fczerinde \u00e7izin";
+            sync_action(); return;
+        }
         if(mode!=Mode::running) { frozen=preview; message=changed?L"Kaynak de\u011fi\u015fti; oyun alan\u0131n\u0131 yeniden \u00e7izin":L"Fareyle oyun g\u00f6r\u00fcnt\u00fcs\u00fcn\u00fc \u00e7evreleyen bir dikd\u00f6rtgen \u00e7izin"; sync_action(); return; }
         const auto before=std::chrono::steady_clock::now();
         // The batch dies before the next process call. Only bounded display thumbnails persist.
@@ -431,8 +444,12 @@ struct App {
     void layout_text() {
         RECT client{}; GetClientRect(window,&client);
         const int slot=std::max(1L,(client.right-24)/3);
-        for(std::size_t i=0;i<source_text.size();++i) if(source_text[i])
-            MoveWindow(source_text[i],12+static_cast<int>(i)*slot,client.bottom-85,std::max(1,slot-12),73,TRUE);
+        for(std::size_t i=0;i<source_text.size();++i) if(source_text[i]) {
+            const bool visible=!single_selection || (mode==Mode::running && i==0);
+            ShowWindow(source_text[i],visible?SW_SHOW:SW_HIDE);
+            MoveWindow(source_text[i],single_selection?12:12+static_cast<int>(i)*slot,client.bottom-85,
+                std::max(1L,single_selection?client.right-24:static_cast<LONG>(slot-12)),73,TRUE);
+        }
     }
     void begin_close() {
         if(closing) return;
@@ -466,6 +483,14 @@ struct App {
         struct PaintEnd { HWND window; PAINTSTRUCT* paint; ~PaintEnd() { EndPaint(window,paint); } } paint_end{window,&ps};
         RECT client{};GetClientRect(window,&client); FillRect(dc,&client,static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH))); SetTextColor(dc,RGB(240,240,240));SetBkMode(dc,TRANSPARENT);
         auto text=[&](int x,int y,const std::wstring& s,int height=20){ RECT bounds{x,y,client.right-12,y+height}; DrawTextW(dc,s.c_str(),static_cast<int>(s.size()),&bounds,DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX); };
+        if(single_selection) {
+            text(12,8,L"Oyun OCR denemesi - tek alan",26);
+            text(12,38,mode==Mode::running?L"Se\u00e7ti\u011finiz alan okunuyor. Yeni alan i\u00e7in R tu\u015funa bas\u0131n.":
+                L"1. Okunacak alan\u0131 fareyle \u00e7izin.  2. OCR ba\u015flat d\u00fc\u011fmesine t\u0131klay\u0131n.",24);
+            text(12,68,message,24);
+            text(12,98,L"T\u00fcm yaz\u0131lar\u0131 se\u00e7imin i\u00e7inde b\u0131rak\u0131n. R: yeniden se\u00e7 | Esc: kapat",24);
+            text(360,138,L"Deneysel OCR; T\u00fcrk\u00e7e \u00e7eviri hen\u00fcz ba\u011fl\u0131 de\u011fil.",24);
+        } else {
         text(12,8,demo?L"YAPAY DEMO - oyun g\u00f6r\u00fcnt\u00fcs\u00fc al\u0131nm\u0131yor":L"Oyun penceresi g\u00f6r\u00fcnt\u00fcs\u00fc - b\u00f6lge se\u00e7imi denemesi");
         const auto title=mode==Mode::content ? L"ADIM 1 / 3: Oyun alan\u0131n\u0131 se\u00e7in" :
             mode==Mode::regions ? L"ADIM 2 / 3: Altyaz\u0131 b\u00f6lgelerini se\u00e7in" : L"ADIM 3 / 3: B\u00f6lgeler izleniyor";
@@ -485,17 +510,19 @@ struct App {
         const auto profile_label=preparation_profile==OcrPreparationProfile::glyph_mask_v3 ? L"  Se\u00e7ili deneysel profil: glyph_mask_v3" :
             preparation_profile==OcrPreparationProfile::glyph_union_v2 ? L"  Se\u00e7ili deneysel profil: glyph_union_v2" : L"";
         text(12,186,L"G\u00f6r\u00fcnt\u00fc="+std::to_wstring(observations)+L"  Kararl\u0131 de\u011fi\u015fim="+std::to_wstring(events)+L"  Son i\u015flem (\u00b5s)="+std::to_wstring(static_cast<unsigned long long>(processing_us))+profile_label);
+        }
         if(displayed()) {
             const auto& m=displayed()->metadata(); const auto v=viewport();
             // Frame rows may be padded; GDI expects tightly packed rows at this width.
             if(m.stride==m.width*4) bitmap(dc,v,displayed()->pixels().data(),static_cast<int>(m.width),static_cast<int>(m.height));
             else { std::vector<std::byte> packed(m.width*m.height*4); for(std::size_t y=0;y<m.height;++y) std::copy_n(displayed()->pixels().data()+y*m.stride,m.width*4,packed.data()+y*m.width*4); bitmap(dc,v,packed.data(),static_cast<int>(m.width),static_cast<int>(m.height)); }
-            if(config.content.width>0) { const auto c = content_display();outline(dc,c,RGB(50,255,70)); for(const auto& n:config.regions) outline(dc,{c.x+n.x*c.w,c.y+n.y*c.h,n.width*c.w,n.height*c.h},RGB(255,210,40)); }
+            if(config.content.width>0) { const auto c = content_display();if(!single_selection) outline(dc,c,RGB(50,255,70)); for(const auto& n:config.regions) outline(dc,{c.x+n.x*c.w,c.y+n.y*c.h,n.width*c.w,n.height*c.h},RGB(255,210,40)); }
             if(dragging) outline(dc,{static_cast<double>(std::min(start.x,finish.x)),static_cast<double>(std::min(start.y,finish.y)),static_cast<double>(std::abs(start.x-finish.x)),static_cast<double>(std::abs(start.y-finish.y))},RGB(255,255,255));
         }
-        const int slot=std::max(1L,(client.right-24)/3);
+        if(single_selection && mode!=Mode::running) return;
+        const int slot=std::max(1L,(client.right-24)/(single_selection?1:3));
         const int card=std::max(1,(slot-12)/2);
-        for(std::size_t i=0;i<live_thumbnails.size();++i) {
+        for(std::size_t i=0;i<(single_selection?1:live_thumbnails.size());++i) {
             const int x=12+static_cast<int>(i)*slot;
             auto draw_card=[&](int left,const Thumbnail& t,const std::wstring& label) {
                 RECT label_bounds{left,client.bottom-275,left+card,client.bottom-252};
@@ -570,9 +597,11 @@ LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM w, LPARAM l) noexce
                 app->end_drag({GET_X_LPARAM(l), GET_Y_LPARAM(l)});
                 return 0;
             case WM_CAPTURECHANGED:
+                if(app->single_selection && app->dragging) app->frozen.reset();
                 app->dragging = false;
                 return 0;
             case WM_SIZE:
+                if(app->single_selection) app->frozen.reset();
                 app->dragging = false;
                 ReleaseCapture();
                 if (app->primary_action) MoveWindow(app->primary_action,12,132,std::max(1, std::min(330,GET_X_LPARAM(l)-24)),30,TRUE);
@@ -627,6 +656,51 @@ HWND verify_target(DWORD pid,std::uintptr_t selected) {
 }
 struct Runtime { HRESULT result=E_FAIL; ~Runtime(){if(SUCCEEDED(result))RoUninitialize();} };
 void require(bool ok,const char* description) { if(!ok)throw std::runtime_error(description); }
+void single_selection_test(App& a) {
+    a.single_selection=true; a.mode=Mode::regions; a.config={}; a.config.content={0,0,1,1};
+    a.sync_action();
+    require(!a.action_ready(),"Single selection enabled without an image");
+    a.accept(a.demo_frame());
+    const auto first=a.displayed()->metadata().sequence_id;
+    a.accept(a.demo_frame());
+    require(!a.frozen && a.displayed()->metadata().sequence_id>first,"Selection froze on initial frame");
+    require(a.mode==Mode::regions && a.config.content.width==1,"Single selection required content calibration");
+    auto drag=[&](double left,double right) {
+        const auto r=a.selectable();
+        POINT start{static_cast<LONG>(r.x+r.w*left),static_cast<LONG>(r.y+r.h*.70)};
+        POINT end{static_cast<LONG>(r.x+r.w*right),static_cast<LONG>(r.y+r.h*.95)};
+        a.begin_drag(start); require(a.frozen!=nullptr,"Drag did not retain coordinate snapshot");
+        const auto held=a.frozen->metadata().sequence_id;
+        a.accept(a.demo_frame());
+        require(a.displayed()->metadata().sequence_id==held,"Frame changed during drag");
+        a.end_drag(end);
+        require(!a.frozen && a.config.regions.size()==1,"Single drag retained extra regions/frozen image");
+    };
+    drag(.1,.9); const auto width=a.config.regions[0].width;
+    drag(.3,.7);
+    require(a.config.regions[0].width<width && a.action_ready(),"Replacement drag appended or lost selection");
+    const auto r=a.selectable();
+    POINT point{static_cast<LONG>(r.x+r.w*.5),static_cast<LONG>(r.y+r.h*.8)};
+    a.begin_drag(point);a.end_drag(point);
+    require(!a.frozen && a.config.regions.size()==1,"Tiny drag froze selection or erased prior area");
+    a.begin_drag(point);
+    SendMessageW(a.window,WM_SIZE,0,MAKELPARAM(1080,850));
+    require(!a.dragging && !a.frozen && a.config.regions.size()==1,"Resize left a frozen drag or lost selection");
+    a.primary();
+    require(a.mode==Mode::running && a.pipeline.configured() && a.config.regions.size()==1,
+        "Single start failed to configure one region");
+    a.key('R');
+    require(a.mode==Mode::regions && a.config.regions.empty() && !a.frozen && !a.action_ready(),
+        "Reselect retained old region or froze the view");
+    a.accept(a.demo_frame(800,600,5));
+    require(a.config.regions.empty() && a.config.content.width==1 && !a.frozen,
+        "Source change retained old calibration");
+    // Restore the legacy internal multi-region contract harness, not a user flow.
+    a.single_selection=false; a.mode=Mode::content; a.config={}; a.preview.reset(); a.frozen.reset();
+    a.pipeline.reset(); a.clear_outputs(); a.observed_session=0; a.observed_width=0; a.observed_height=0;
+    a.observations=0; a.sync_action();
+    std::cout<<"single_selection_checks=passed"<<std::endl;
+}
 void self_test(App& a) {
     auto key=[&](WPARAM value){SendMessageW(a.window,WM_KEYDOWN,value,0);};
     auto click=[&](){SendMessageW(a.window,WM_COMMAND,MAKEWPARAM(primary_action_id,BN_CLICKED),reinterpret_cast<LPARAM>(a.primary_action));};
@@ -1096,7 +1170,7 @@ int main(int argc,char** argv) {
         if((self||engine_test)!=run || (self&&engine_test) || ((self||engine_test)&&(demo||pid||hwnd)) || (demo&&(pid||hwnd)) || (!demo&&!self&&!engine_test&&!pid) || (hwnd&&!pid))throw std::invalid_argument("Use --demo, explicit --pid [--hwnd], or --self-test --run");
         if(engine_test && ocr_executable.empty()) throw std::invalid_argument("Generated engine UI test requires both explicit OCR paths");
         if(subtitle_mode && ocr_executable.empty()) throw std::invalid_argument("Subtitle mode requires both explicit OCR paths");
-        Runtime runtime;App app;app.demo=demo||self||engine_test; app.subtitle_mode=subtitle_mode; app.preparation_profile=preparation_profile;
+        Runtime runtime;App app;app.single_selection=!(self||engine_test); if(app.single_selection) { app.mode=Mode::regions; app.config.content={0,0,1,1}; } app.demo=demo||self||engine_test; app.subtitle_mode=subtitle_mode; app.preparation_profile=preparation_profile;
 #ifdef COMPANION_REGIONS_OCR
         if(!ocr_executable.empty()) {
             companion::windows::TesseractCliOptions options{ocr_executable,ocr_tessdata};
@@ -1117,7 +1191,7 @@ int main(int argc,char** argv) {
         WNDCLASSW wc{};wc.lpfnWndProc=procedure;wc.hInstance=GetModuleHandleW(nullptr);wc.lpszClassName=L"CompanionRegionsDebugM3";wc.hCursor=LoadCursorW(nullptr,MAKEINTRESOURCEW(32515));if(!RegisterClassW(&wc))throw std::runtime_error("Window class registration failed");
         if(!CreateWindowW(wc.lpszClassName,L"Oyun \u00c7eviri Yard\u0131mc\u0131s\u0131 - B\u00f6lge Se\u00e7imi",WS_OVERLAPPEDWINDOW,CW_USEDEFAULT,CW_USEDEFAULT,1080,850,nullptr,nullptr,wc.hInstance,&app))throw std::runtime_error("Window creation failed");
         ShowWindow(app.window,SW_SHOW);UpdateWindow(app.window);
-        if(self){self_test(app);three_region_ocr_test(app);subtitle_ui_test(app);ocr_self_test(app);return 0;}
+        if(self){single_selection_test(app);self_test(app);three_region_ocr_test(app);subtitle_ui_test(app);ocr_self_test(app);return 0;}
         if(engine_test){engine_demo_test(app);return 0;}
         if(!SetTimer(app.window,1,30,nullptr))throw std::runtime_error("Timer creation failed");
         MSG msg{};int status;while((status=GetMessageW(&msg,nullptr,0,0))>0){TranslateMessage(&msg);DispatchMessageW(&msg);}if(status<0)throw std::runtime_error("Message loop failed");return 0;
