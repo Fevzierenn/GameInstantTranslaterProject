@@ -2,10 +2,14 @@
 #define NOMINMAX
 #endif
 #include "companion/region_pipeline.hpp"
+#include "companion/translation.hpp"
 #include "companion/windows/window_capture_source.hpp"
 #ifdef COMPANION_REGIONS_OCR
 #include "companion/windows/tesseract_cli_provider.hpp"
 #include "companion/windows/local_ocr_provider.hpp"
+#endif
+#ifdef COMPANION_REGIONS_TRANSLATION
+#include "companion/windows/deepl_worker_provider.hpp"
 #endif
 #include "companion/ocr.hpp"
 #include "companion/subtitle_presentation.hpp"
@@ -32,11 +36,28 @@
 namespace {
 LRESULT CALLBACK action_procedure(HWND, UINT, WPARAM, LPARAM) noexcept;
 LRESULT CALLBACK text_procedure(HWND, UINT, WPARAM, LPARAM) noexcept;
-constexpr int primary_action_id = 1001;
+std::wstring control_text(HWND control);
+constexpr int primary_action_id = 1001, confirm_action_id = 1002, automatic_toggle_id = 1003;
+// Region 0 is the single-selection English review area.
+constexpr int source_text_id_base = 9001;
 using namespace companion;
 struct Rect { double x, y, w, h; };
 enum class Mode { content, regions, running };
 struct Thumbnail { std::uint64_t sequence=0; int width=0, height=0; std::vector<std::byte> pixels; };
+// Identity bridge for translation submissions: the translation identity copies
+// the observing OCR scheduler's scope (session, region generation, OCR epoch,
+// observation sequence, region index); source_revision distinguishes an edited
+// confirmation of the same observation (0 raw, 1 corrected).
+TranslationIdentity translation_identity(const OcrIdentity& identity, std::uint64_t revision) {
+    TranslationIdentity value;
+    value.session_id=identity.session_id;
+    value.region_generation=identity.generation;
+    value.ocr_epoch=identity.ocr_epoch;
+    value.sequence_id=identity.sequence_id;
+    value.source_revision=revision;
+    value.region_index=identity.region_index;
+    return value;
+}
 // All source, pipeline, frame and window operations belong to the message-loop thread.
 struct App {
     HWND window=nullptr, primary_action=nullptr;
@@ -44,6 +65,26 @@ struct App {
     std::unique_ptr<OcrScheduler> ocr;
     std::unique_ptr<SubtitlePresentation> subtitle_presentation;
     std::function<std::chrono::steady_clock::time_point()> presentation_now=[] { return std::chrono::steady_clock::now(); };
+    // Translation wiring. Every control below belongs to the message-loop owner
+    // thread exactly like the OCR controls; the scheduler's single worker owns
+    // the provider and all blocking work, and poll() is the only completion
+    // path. The Turkish display refreshes from translation->region_state()
+    // after every admission and every completion, including identical text
+    // (35f63a0: an accepted submission clears the old Turkish instantly).
+    std::unique_ptr<TranslationScheduler> translation;
+    HWND turkish_text=nullptr, confirm_action=nullptr, automatic_toggle=nullptr;
+    WNDPROC original_confirm_procedure=nullptr;
+    bool translation_automatic=false;     // Explicit user opt-in for hands-free admission.
+    bool translation_context_on=true;    // Launch-bound, display-only; the provider fingerprint binds one mode per launch.
+    bool translation_simulated=false;    // Banner/evidence labeling for the scripted fake provider.
+    bool translation_review_dirty=false;  // The user typed into the English review area.
+    bool publishing_source_text=false;   // Guards EN_CHANGE bookkeeping during programmatic publish.
+    std::uint64_t translation_published_sequence=0;
+    std::function<std::chrono::steady_clock::time_point()> translation_now=[] { return std::chrono::steady_clock::now(); };
+    // Mirrored scheduler admission policy so ineligible automatic sources clear
+    // the old Turkish instead of leaving a stale translation on screen.
+    std::chrono::milliseconds translation_max_admission_age{3500};
+    std::size_t translation_min_source_bytes=12, translation_max_source_bytes=8192;
     bool closing=false, subtitle_mode=false, single_selection=true, local_engine=false;
     std::chrono::milliseconds ocr_display_ttl{1500};
     std::shared_ptr<std::atomic<int>> local_readiness=std::make_shared<std::atomic<int>>(0);
@@ -74,13 +115,14 @@ struct App {
     std::uint64_t observed_session=0;
     std::size_t observed_width=0, observed_height=0;
     ~App() {
-        // Exceptional teardown also preserves message processing until the worker
-        // has released its provider. Normal close finishes this before destruction.
-        if (ocr) {
+        // Exceptional teardown also preserves message processing until the workers
+        // have released their providers. Normal close finishes this before destruction.
+        if (ocr || translation) {
             closing=true;
             if(window) KillTimer(window,1);
-            ocr->request_shutdown();
-            while (!ocr->shutdown_complete()) {
+            if(ocr) ocr->request_shutdown();
+            if(translation) translation->request_shutdown();
+            while ((ocr && !ocr->shutdown_complete()) || (translation && !translation->shutdown_complete())) {
                 MSG msg{};
                 while (PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)) {
                     if (msg.message!=WM_QUIT) { TranslateMessage(&msg); DispatchMessageW(&msg); }
@@ -143,9 +185,17 @@ struct App {
     }
     void clear_outputs() {
         if (ocr) ocr->reset();
+        // Trusted clear of the displayed Turkish (cancel bounded pending work,
+        // never redisplay the retained result); confirmed history survives the
+        // scene and is only reset by reselection/session configure.
+        if (translation) translation->clear_region();
         if (subtitle_presentation) subtitle_presentation->reset();
         subtitle_sampled=false; subtitle_sequence=0; subtitle_seen_sequence=0; subtitle_sample_time={};
+        publishing_source_text=true;
         for (auto control:source_text) if (control) SetWindowTextW(control,L"");
+        if (turkish_text) SetWindowTextW(turkish_text,L"");
+        publishing_source_text=false;
+        translation_review_dirty=false; translation_published_sequence=0;
         for(auto& t:thumbnails) t={};
         for(auto& t:live_thumbnails) t={};
         selection_preview=false; live_sampled=false; live_sequence=0;
@@ -165,6 +215,16 @@ struct App {
         SetWindowTextW(primary_action, single_selection ? (mode==Mode::running?L"OCR \u00e7al\u0131\u015f\u0131yor":L"OCR ba\u015flat") : mode==Mode::content ? L"Oyun alan\u0131n\u0131 onayla >" :
             mode==Mode::regions ? L"Se\u00e7ilen b\u00f6lgelerle ba\u015flat >" : L"\u0130zleme \u00e7al\u0131\u015f\u0131yor");
         EnableWindow(primary_action, action_ready());
+        // Review-then-confirm and the automatic opt-in exist only with a wired
+        // translation scheduler; keep both visible in Turkish.
+        if (confirm_action) {
+            ShowWindow(confirm_action, translation && single_selection ? SW_SHOW : SW_HIDE);
+            EnableWindow(confirm_action, translation_confirm_ready());
+        }
+        if (automatic_toggle) {
+            SetWindowTextW(automatic_toggle, translation_automatic?L"Otomatik \u00e7eviri: A\u00c7IK":L"Otomatik \u00e7eviri: KAPALI");
+            ShowWindow(automatic_toggle, translation && single_selection ? SW_SHOW : SW_HIDE);
+        }
         layout_text();
     }
     void primary() {
@@ -232,6 +292,16 @@ struct App {
     void configure_ocr() {
         if(!ocr) return;
         ocr->configure(config.session_id,pipeline.generation(),config.regions.size());
+        if (translation) {
+            // Same session/region-generation binding as the OCR scheduler. Every
+            // (re)selection resets confirmed history, retained results, pending
+            // work and the display; nothing crosses a selection boundary.
+            translation->configure(config.session_id,pipeline.generation());
+            translation_review_dirty=false;
+            // The English area becomes the review/correction editor; the
+            // scheduler normalizes whatever the confirm action submits.
+            for (auto control:source_text) if (control) SendMessageW(control,EM_SETREADONLY,FALSE,0);
+        }
         subtitle_presentation.reset();
         if(subtitle_mode && !config.regions.empty()) {
             SubtitlePresentationOptions options;
@@ -278,6 +348,14 @@ struct App {
         if(closing || fatal_error) return;
         if(key=='C') edit(true);
         if(key=='R' && config.content.width>0) edit(false);
+        if(key=='S' && translation && mode==Mode::running) {
+            // Scene boundary: confirmed history is discarded and pending/retained
+            // results are invalidated so no old-scene context or completion
+            // survives into the new scene.
+            translation->advance_scene();
+            sync_translation_text();
+            message=L"Sahne s\u0131n\u0131r\u0131 i\u015flendi: onayl\u0131 ge\u00e7mi\u015f ve bekleyen \u00e7eviri temizlendi";
+        }
         if(key==VK_BACK && mode==Mode::regions && !config.regions.empty()) { config.regions.pop_back(); refresh_selection_preview(); message=L"Son b\u00f6lge silindi; yeni bir b\u00f6lge se\u00e7ebilirsiniz"; }
         if(single_selection && key==VK_RETURN && !action_ready()) return;
         if(key==VK_RETURN && displayed()) {
@@ -392,18 +470,39 @@ struct App {
         for(std::size_t i=0;i<source_text.size();++i) {
             if(!source_text[i]) continue;
             std::wstring value;
+            std::uint64_t sequence=0;
             if(ocr && i<config.regions.size() && mode==Mode::running && !closing && !fatal_error) {
-                if(subtitle_mode && subtitle_presentation) value=wide_text(subtitle_presentation->region_state(i).text_utf8);
+                if(subtitle_mode && subtitle_presentation) {
+                    const auto presented=subtitle_presentation->region_state(i);
+                    value=wide_text(presented.text_utf8);
+                    if(presented.displayed_identity) sequence=presented.displayed_identity->sequence_id;
+                }
                 else {
                     const auto state=ocr->region_state(i);
-                    if(state.phase==OcrPhase::terminal && state.status==OcrStatus::success) value=wide_text(state.text_utf8);
+                    if(state.phase==OcrPhase::terminal && state.status==OcrStatus::success) {
+                        value=wide_text(state.text_utf8);
+                        sequence=state.identity.sequence_id;
+                    }
                 }
             }
+            // Preserve an in-progress review/correction of the same observation;
+            // the confirm action consumes the edited text, and the display only
+            // reverts to the raw observation when the observation changes.
+            if(translation && i==0 && translation_review_dirty && sequence && sequence==translation_published_sequence)
+                continue;
             // Avoid resetting the user's selection/scroll on every timer tick.
             const int length=GetWindowTextLengthW(source_text[i]);
             std::wstring current(static_cast<std::size_t>(length)+1,L'\0');
             GetWindowTextW(source_text[i],current.data(),length+1); current.resize(static_cast<std::size_t>(length));
-            if(current!=value) SetWindowTextW(source_text[i],value.c_str());
+            if(current!=value) {
+                publishing_source_text=true;
+                SetWindowTextW(source_text[i],value.c_str());
+                publishing_source_text=false;
+            }
+            if(translation && i==0) {
+                if(sequence!=translation_published_sequence) translation_review_dirty=false;
+                translation_published_sequence=sequence;
+            }
         }
     }
     std::wstring ocr_status(std::size_t i) const {
@@ -447,6 +546,191 @@ struct App {
         return std::wstring(label)+L" #"+std::to_wstring(state.displayed_identity->sequence_id)+L" / "+
             std::to_wstring(std::max<std::int64_t>(0,age.count()))+L" ms";
     }
+    static std::string narrow_text(const std::wstring& text) {
+        if(text.empty()) return {};
+        const int size=WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,text.data(),static_cast<int>(text.size()),nullptr,0,nullptr,nullptr);
+        if(!size) throw std::runtime_error("Invalid review text");
+        std::string value(static_cast<std::size_t>(size),'\0');
+        if(!WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,text.data(),static_cast<int>(text.size()),value.data(),size,nullptr,nullptr))
+            throw std::runtime_error("Invalid review text");
+        return value;
+    }
+    // Turkish status copy for the translation area. Typed provider failures
+    // reuse the review-panel strings and always state that OCR continues.
+    std::wstring translation_status() const {
+        if(!translation) return L"\u00c7eviri kapal\u0131";
+        if(closing) return L"\u00c7eviri kapat\u0131l\u0131yor";
+        if(fatal_error) return L"\u00c7eviri durduruldu";
+        if(mode!=Mode::running) return L"\u00c7eviri: b\u00f6lge bekleniyor";
+        const auto state=translation->region_state();
+        switch(state.phase) {
+        case TranslationPhase::waiting: return L"\u00c7eviri: metin onay\u0131n\u0131z\u0131 bekliyor";
+        case TranslationPhase::pending: return L"\u00c7eviri yap\u0131l\u0131yor; birka\u00e7 saniye s\u00fcrebilir";
+        case TranslationPhase::cleared: return L"\u00c7eviri temizlendi; yeni kaynak gerekli";
+        case TranslationPhase::terminal: break;
+        }
+        if(!state.status) return L"\u00c7eviri sonucu bekleniyor";
+        switch(*state.status) {
+        case TranslationStatus::success:
+            return state.text_utf8.empty()?L"\u00c7eviri metni bo\u015f":L"T\u00fcrk\u00e7e \u00e7eviri haz\u0131r";
+        case TranslationStatus::expired:
+            return L"\u00c7eviri eskidi; yeni kaynak bekleniyor";
+        case TranslationStatus::cancelled:
+            return L"\u00c7eviri iste\u011fi iptal edildi";
+        case TranslationStatus::timeout:
+        case TranslationStatus::request_timeout:
+            return L"\u00c7eviri iste\u011fi zaman s\u0131n\u0131r\u0131nda tamamlanmad\u0131. OCR \u00e7al\u0131\u015fmaya devam eder.";
+        case TranslationStatus::unavailable:
+            return L"\u00c7eviri hizmeti \u015fu anda kullan\u0131lam\u0131yor. OCR \u00e7al\u0131\u015fmaya devam eder.";
+        case TranslationStatus::invalid_input:
+            return L"Onaylanan metin \u00e7evrilemez: ge\u00e7ersiz girdi. OCR \u00e7al\u0131\u015fmaya devam eder.";
+        case TranslationStatus::invalid_output:
+            return L"\u00c7eviri yan\u0131t\u0131 do\u011frulanamad\u0131. OCR \u00e7al\u0131\u015fmaya devam eder.";
+        case TranslationStatus::output_limit:
+            return L"\u00c7eviri metin s\u0131n\u0131r\u0131 a\u015f\u0131ld\u0131. OCR \u00e7al\u0131\u015fmaya devam eder.";
+        case TranslationStatus::process_failure:
+            return L"\u00c7eviri i\u015flemi ba\u015far\u0131s\u0131z. OCR \u00e7al\u0131\u015fmaya devam eder.";
+        case TranslationStatus::resource_limit:
+            return L"\u00c7eviri bellek s\u0131n\u0131r\u0131 a\u015f\u0131ld\u0131. OCR \u00e7al\u0131\u015fmaya devam eder.";
+        case TranslationStatus::credential_missing:
+            return L"Yerel API anahtar\u0131 bulunamad\u0131. OCR \u00e7al\u0131\u015fmaya devam eder.";
+        case TranslationStatus::credential_invalid:
+            return L"Yerel API anahtar\u0131 do\u011frulanamad\u0131. OCR \u00e7al\u0131\u015fmaya devam eder.";
+        case TranslationStatus::auth_failed:
+            return L"API anahtar\u0131 veya proje eri\u015fimi do\u011frulanamad\u0131. OCR \u00e7al\u0131\u015fmaya devam eder.";
+        case TranslationStatus::rate_limited:
+            return L"Sa\u011flay\u0131c\u0131n\u0131n istek h\u0131z s\u0131n\u0131r\u0131na ula\u015f\u0131ld\u0131. OCR \u00e7al\u0131\u015fmaya devam eder.";
+        case TranslationStatus::quota_exhausted:
+            return L"Kullan\u0131m kotas\u0131 doldu. OCR \u00e7al\u0131\u015fmaya devam eder.";
+        case TranslationStatus::provider_unavailable:
+            return L"Sa\u011flay\u0131c\u0131 \u015fu anda yan\u0131t veremiyor. OCR \u00e7al\u0131\u015fmaya devam eder.";
+        case TranslationStatus::provider_http_error:
+            return L"Sa\u011flay\u0131c\u0131 HTTP hatas\u0131 verdi. OCR \u00e7al\u0131\u015fmaya devam eder.";
+        case TranslationStatus::unsupported_model_type:
+            return L"Sa\u011flay\u0131c\u0131 se\u00e7ilen model t\u00fcr\u00fcn\u00fc desteklemiyor. OCR \u00e7al\u0131\u015fmaya devam eder.";
+        case TranslationStatus::input_too_long:
+            return L"Metin sa\u011flay\u0131c\u0131n\u0131n uzunluk s\u0131n\u0131r\u0131n\u0131 a\u015f\u0131yor. OCR \u00e7al\u0131\u015fmaya devam eder.";
+        case TranslationStatus::network_error:
+            return L"A\u011f ba\u011flant\u0131s\u0131 nedeniyle istek tamamlanmad\u0131. OCR \u00e7al\u0131\u015fmaya devam eder.";
+        case TranslationStatus::tls_error:
+            return L"G\u00fcvenli ba\u011flant\u0131 kurulamad\u0131. OCR \u00e7al\u0131\u015fmaya devam eder.";
+        case TranslationStatus::http_response_bound:
+            return L"Sa\u011flay\u0131c\u0131n\u0131n yan\u0131t\u0131 s\u0131n\u0131r\u0131 a\u015ft\u0131. OCR \u00e7al\u0131\u015fmaya devam eder.";
+        case TranslationStatus::invalid_argument:
+            return L"\u00c7eviri iste\u011fi ge\u00e7ersiz ba\u011f\u0131ms\u0131z de\u011fi\u015fken i\u00e7eriyor. OCR \u00e7al\u0131\u015fmaya devam eder.";
+        case TranslationStatus::endpoint_key_mismatch:
+            return L"U\u00e7 nokta ile API anahtar\u0131 e\u015fle\u015fmiyor. OCR \u00e7al\u0131\u015fmaya devam eder.";
+        case TranslationStatus::protocol_error:
+            return L"\u00c7eviri hizmeti protokol hatas\u0131 verdi. OCR \u00e7al\u0131\u015fmaya devam eder.";
+        case TranslationStatus::backend_error:
+            return L"\u00c7eviri hizmeti ge\u00e7ici bir hata verdi. OCR \u00e7al\u0131\u015fmaya devam eder.";
+        }
+        return L"\u00c7eviri hatas\u0131";
+    }
+    std::wstring translation_provenance() const {
+        if(!translation || closing || fatal_error || mode!=Mode::running) return {};
+        const auto state=translation->region_state();
+        if(state.phase!=TranslationPhase::terminal || !state.status || *state.status!=TranslationStatus::success)
+            return L"Onayl\u0131 ba\u011flam: "+std::to_wstring(translation->confirmed_history_size())+L" kaynak";
+        std::wstring value=L"\u00c7eviri #"+std::to_wstring(state.identity.sequence_id)+L" / "+
+            std::to_wstring(state.sample_age.count())+L" ms";
+        if(state.from_cache) value+=L" \u00b7 e\u015fde\u011fer (yeni istek yok)";
+        return value;
+    }
+    // Launch-bound banner: provider kind and the context mode the worker
+    // fingerprint binds for this launch; it is display-only and never switched
+    // at runtime.
+    std::wstring translation_banner() const {
+        if(!translation) return L"\u00c7eviri kapal\u0131; ba\u015flatmada \u00e7eviri sa\u011flay\u0131c\u0131s\u0131 se\u00e7in";
+        return (translation_simulated?L"\u00c7eviri: S\u0130M\u00dcLE sa\u011flay\u0131c\u0131 (sahte yan\u0131tlar)":L"\u00c7eviri: DeepL")+
+            std::wstring(L" \u00b7 Ba\u011flam: ")+(translation_context_on?L"a\u00e7\u0131k":L"kapal\u0131");
+    }
+    bool translation_confirm_ready() const {
+        if(!translation || !ocr || closing || fatal_error || mode!=Mode::running) return false;
+        const auto state=ocr->region_state(0);
+        return state.phase==OcrPhase::terminal && state.status==OcrStatus::success && !state.text_utf8.empty();
+    }
+    // Review-then-confirm: the user reviewed (and may have corrected) the
+    // displayed English. Identity and acquisition come from the current OCR
+    // observation; the scheduler normalizes the submitted text, and an edited
+    // confirmation advances the source revision so a still-in-flight automatic
+    // request for the raw text can never deliver over the correction.
+    void confirm_translation() {
+        if(!translation_confirm_ready()) return;
+        const auto state=ocr->region_state(0);
+        std::string text;
+        try { text=narrow_text(control_text(source_text[0])); }
+        catch(const std::exception&) { message=L"Onaylanan metin okunamad\u0131: ge\u00e7ersiz karakterler"; return; }
+        // The multiline control reports CRLF; fold it to the observation's LF
+        // form so an unedited review compares equal and keeps revision 0.
+        std::string folded;
+        folded.reserve(text.size());
+        for(std::size_t i=0;i<text.size();++i) {
+            if(text[i]=='\r' && i+1<text.size() && text[i+1]=='\n') continue;
+            folded.push_back(text[i]);
+        }
+        TranslationObservation observation;
+        observation.identity=translation_identity(state.identity,folded==state.text_utf8?0:1);
+        observation.source_text=std::move(folded);
+        observation.admission=TranslationAdmission::confirmed_source;
+        observation.acquired_at=state.acquired_at.value_or(translation_now());
+        // A rejected confirmation publishes a typed invalid_input view; an
+        // accepted one publishes the empty pending view that instantly clears
+        // the previous Turkish (35f63a0).
+        translation->submit(observation);
+        translation_review_dirty=false;
+        message=L"Metin onayland\u0131; \u00e7eviri bekleniyor";
+        sync_translation_text();
+        sync_action();
+    }
+    void toggle_automatic() {
+        translation_automatic=!translation_automatic;
+        message=translation_automatic?L"Otomatik \u00e7eviri a\u00e7\u0131k: taze kaynaklar onay beklemeden \u00e7evrilir"
+            :L"Otomatik \u00e7eviri kapal\u0131: \u00e7evirmek i\u00e7in metni onaylay\u0131n";
+        InvalidateRect(window,nullptr,FALSE);
+    }
+    // Hands-free admission of a fresh successful OCR observation under the
+    // explicit opt-in. Ineligible observations (empty, below the 12-byte floor,
+    // oversized or stale) never submit; they clear the old Turkish so a stale
+    // translation never survives a newer source. Automatic text never enters
+    // the confirmed history; the scheduler enforces that structurally.
+    void consider_automatic_translation(const OcrResult& result) {
+        if(!translation || !translation_automatic || result.status!=OcrStatus::success) return;
+        const auto now=translation_now();
+        const bool eligible=!result.text_utf8.empty() &&
+            result.text_utf8.size()>=translation_min_source_bytes &&
+            result.text_utf8.size()<=translation_max_source_bytes &&
+            now>=result.acquired_at && now-result.acquired_at<=translation_max_admission_age;
+        if(eligible) {
+            TranslationObservation observation;
+            observation.identity=translation_identity(result.identity,0);
+            observation.source_text=result.text_utf8;
+            observation.admission=TranslationAdmission::automatic_opt_in;
+            observation.acquired_at=result.acquired_at;
+            // A scheduler policy rejection also counts as ineligible.
+            if(!translation->submit(observation)) translation->clear_region();
+        } else {
+            translation->clear_region();
+        }
+        sync_translation_text();
+    }
+    // The Turkish area always re-reads region_state(): the pending view clears
+    // instantly after every admission, completions restore identical text even
+    // when text_changed is false, and past display_expires_at the view reports
+    // expired without fabricating text.
+    void sync_translation_text() {
+        if(!turkish_text) return;
+        std::wstring value;
+        if(translation && !closing && !fatal_error && mode==Mode::running) {
+            const auto state=translation->region_state();
+            if(state.phase==TranslationPhase::terminal && state.status==TranslationStatus::success)
+                value=wide_text(state.text_utf8);
+        }
+        const int length=GetWindowTextLengthW(turkish_text);
+        std::wstring current(static_cast<std::size_t>(length)+1,L'\0');
+        GetWindowTextW(turkish_text,current.data(),length+1); current.resize(static_cast<std::size_t>(length));
+        if(current!=value) SetWindowTextW(turkish_text,value.c_str());
+    }
     void layout_text() {
         RECT client{}; GetClientRect(window,&client);
         const int slot=std::max(1L,(client.right-24)/3);
@@ -456,6 +740,17 @@ struct App {
             MoveWindow(source_text[i],single_selection?12:12+static_cast<int>(i)*slot,client.bottom-85,
                 std::max(1L,single_selection?client.right-24:static_cast<LONG>(slot-12)),73,TRUE);
         }
+        if(!turkish_text || !single_selection) return;
+        // Two separate multiline display areas in one window: raw English on the
+        // left, Turkish translation on the right, both readable while running.
+        const bool visible=mode==Mode::running && !closing && !fatal_error;
+        ShowWindow(turkish_text,visible?SW_SHOW:SW_HIDE);
+        if(visible) {
+            const int half=std::max(1L,(client.right-36)/2);
+            MoveWindow(source_text[0],12,client.bottom-85,half,73,TRUE);
+            MoveWindow(turkish_text,12+half+12,client.bottom-85,
+                std::max(1L,client.right-24-half-12),73,TRUE);
+        }
     }
     void begin_close() {
         if(closing) return;
@@ -463,18 +758,32 @@ struct App {
         if(source) source->stop();
         pipeline.reset(); clear_outputs(); sync_action();
         if(ocr) ocr->request_shutdown();
+        if(translation) translation->request_shutdown();
         service_ocr();
     }
     void service_ocr() {
         if(closing) {
-            if(!ocr || ocr->shutdown_complete()) DestroyWindow(window);
+            if((!ocr || ocr->shutdown_complete()) && (!translation || translation->shutdown_complete()))
+                DestroyWindow(window);
             return;
         }
         if(ocr) {
-            if(auto completion=ocr->poll(); completion && subtitle_mode && subtitle_presentation)
-                subtitle_presentation->consume(completion->result);
-            sync_ocr_text(); InvalidateRect(window,nullptr,FALSE);
+            if(auto completion=ocr->poll()) {
+                if(subtitle_mode && subtitle_presentation) subtitle_presentation->consume(completion->result);
+                // Hands-free admission hooks the fresh region-0 observation.
+                if(translation && completion->result.identity.region_index==0)
+                    consider_automatic_translation(completion->result);
+            }
+            sync_ocr_text();
         }
+        if(translation) {
+            // poll() is the only completion path; a discarded late reply returns
+            // nothing and the display below always re-reads region_state().
+            (void)translation->poll();
+            sync_translation_text();
+            if(confirm_action) EnableWindow(confirm_action,translation_confirm_ready());
+        }
+        if(ocr || translation) InvalidateRect(window,nullptr,FALSE);
     }
     static void bitmap(HDC dc,Rect r,const void* pixels,int width,int height) {
         BITMAPINFO info{}; info.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);info.bmiHeader.biWidth=width;info.bmiHeader.biHeight=-height;info.bmiHeader.biPlanes=1;info.bmiHeader.biBitCount=32;info.bmiHeader.biCompression=BI_RGB;
@@ -491,12 +800,13 @@ struct App {
         auto text=[&](int x,int y,const std::wstring& s,int height=20){ RECT bounds{x,y,client.right-12,y+height}; DrawTextW(dc,s.c_str(),static_cast<int>(s.size()),&bounds,DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX); };
         if(single_selection) {
             text(12,8,local_engine?L"Yerel OCR - tek alan":L"Tesseract OCR - tek alan",26);
+            text(400,8,translation_banner(),26);
             text(12,38,mode==Mode::running?L"Se\u00e7ti\u011finiz alan okunuyor. Yeni alan i\u00e7in R tu\u015funa bas\u0131n.":
                 L"1. Okunacak alan\u0131 fareyle \u00e7izin.  2. OCR ba\u015flat d\u00fc\u011fmesine t\u0131klay\u0131n.",24);
             text(12,68,local_engine && local_readiness->load()==0?L"Yerel OCR haz\u0131rlan\u0131yor; birka\u00e7 saniye bekleyin...":
                 local_engine && local_readiness->load()==2?L"Yerel OCR a\u00e7\u0131lamad\u0131; yap\u0131land\u0131rmay\u0131 kontrol edip pencereyi yeniden a\u00e7\u0131n.":message,24);
-            text(12,98,L"T\u00fcm yaz\u0131lar\u0131 se\u00e7imin i\u00e7inde b\u0131rak\u0131n. R: yeniden se\u00e7 | Esc: kapat",24);
-            text(360,138,L"Deneysel OCR; T\u00fcrk\u00e7e \u00e7eviri hen\u00fcz ba\u011fl\u0131 de\u011fil.",24);
+            text(12,98,L"T\u00fcm yaz\u0131lar\u0131 se\u00e7imin i\u00e7inde b\u0131rak\u0131n. R: yeniden se\u00e7"+
+                std::wstring(translation?L" | S: sahne s\u0131n\u0131r\u0131 | Onayla ve \u00e7evir: alt d\u00fc\u011fme":L"")+L" | Esc: kapat",24);
         } else {
         text(12,8,demo?L"YAPAY DEMO - oyun g\u00f6r\u00fcnt\u00fcs\u00fc al\u0131nm\u0131yor":L"Oyun penceresi g\u00f6r\u00fcnt\u00fcs\u00fc - b\u00f6lge se\u00e7imi denemesi");
         const auto title=mode==Mode::content ? L"ADIM 1 / 3: Oyun alan\u0131n\u0131 se\u00e7in" :
@@ -529,6 +839,9 @@ struct App {
         if(single_selection && mode!=Mode::running) return;
         const int slot=std::max(1L,(client.right-24)/(single_selection?1:3));
         const int card=std::max(1,(slot-12)/2);
+        // With translation wired the status rows split: OCR on the left half,
+        // Turkish translation state on the right half.
+        const int status_width=(translation&&single_selection)?std::max(1,(slot-24)/2):std::max(1,slot-12);
         for(std::size_t i=0;i<(single_selection?1:live_thumbnails.size());++i) {
             const int x=12+static_cast<int>(i)*slot;
             auto draw_card=[&](int left,const Thumbnail& t,const std::wstring& label) {
@@ -541,11 +854,18 @@ struct App {
             draw_card(x,live_thumbnails[i],(selection_preview?L"Donmu\u015f se\u00e7im ":L"Canl\u0131 ")+std::to_wstring(i+1));
             draw_card(x+card+4,thumbnails[i],L"Son kararl\u0131 "+std::to_wstring(i+1));
             const auto status=ocr_status(i);
-            RECT status_bounds{x,client.bottom-137,x+slot-12,client.bottom-112};
+            RECT status_bounds{x,client.bottom-137,x+status_width,client.bottom-112};
             DrawTextW(dc,status.c_str(),-1,&status_bounds,DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX);
             const auto provenance=presentation_status(i);
-            RECT provenance_bounds{x,client.bottom-108,x+slot-12,client.bottom-87};
+            RECT provenance_bounds{x,client.bottom-108,x+status_width,client.bottom-87};
             DrawTextW(dc,provenance.c_str(),-1,&provenance_bounds,DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX);
+            if(translation && single_selection) {
+                const int right=x+status_width+24;
+                RECT translation_status_bounds{right,client.bottom-137,right+status_width,client.bottom-112};
+                DrawTextW(dc,translation_status().c_str(),-1,&translation_status_bounds,DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX);
+                RECT translation_provenance_bounds{right,client.bottom-108,right+status_width,client.bottom-87};
+                DrawTextW(dc,translation_provenance().c_str(),-1,&translation_provenance_bounds,DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX);
+            }
         }
 
     }
@@ -565,20 +885,57 @@ LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM w, LPARAM l) noexce
                     12,132,330,30,window,reinterpret_cast<HMENU>(static_cast<INT_PTR>(primary_action_id)),GetModuleHandleW(nullptr),nullptr);
                 if (!app->primary_action) return -1;
                 app->original_action_procedure=reinterpret_cast<WNDPROC>(SetWindowLongPtrW(app->primary_action,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(action_procedure)));
-                for(auto& control:app->source_text) {
-                    control=CreateWindowExW(WS_EX_CLIENTEDGE,L"EDIT",L"",WS_CHILD|WS_VISIBLE|WS_TABSTOP|WS_VSCROLL|
-                        ES_MULTILINE|ES_READONLY|ES_AUTOVSCROLL,0,0,1,1,window,nullptr,GetModuleHandleW(nullptr),nullptr);
-                    if(!control) return -1;
-                    SendMessageW(control,EM_SETLIMITTEXT,128*1024,0);
-                    const auto original=SetWindowLongPtrW(control,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(text_procedure));
-                    SetWindowLongPtrW(control,GWLP_USERDATA,original);
+                for(std::size_t i=0;i<app->source_text.size();++i) {
+                    // ES_WANTRETURN keeps the review editor multiline-capable when
+                    // a wired translation scheduler makes it editable.
+                    app->source_text[i]=CreateWindowExW(WS_EX_CLIENTEDGE,L"EDIT",L"",WS_CHILD|WS_VISIBLE|WS_TABSTOP|WS_VSCROLL|
+                        ES_MULTILINE|ES_READONLY|ES_AUTOVSCROLL|ES_WANTRETURN,0,0,1,1,window,
+                        reinterpret_cast<HMENU>(static_cast<INT_PTR>(source_text_id_base+static_cast<int>(i))),
+                        GetModuleHandleW(nullptr),nullptr);
+                    if(!app->source_text[i]) return -1;
+                    SendMessageW(app->source_text[i],EM_SETLIMITTEXT,128*1024,0);
+                    const auto original=SetWindowLongPtrW(app->source_text[i],GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(text_procedure));
+                    SetWindowLongPtrW(app->source_text[i],GWLP_USERDATA,original);
                 }
+                // Translation chrome always exists so late-created schedulers in
+                // the generated fixtures find real controls; visibility follows
+                // the wired scheduler in sync_action/layout_text.
+                app->turkish_text=CreateWindowExW(WS_EX_CLIENTEDGE,L"EDIT",L"",WS_CHILD|WS_TABSTOP|WS_VSCROLL|
+                    ES_MULTILINE|ES_READONLY|ES_AUTOVSCROLL,0,0,1,1,window,nullptr,GetModuleHandleW(nullptr),nullptr);
+                if(!app->turkish_text) return -1;
+                SendMessageW(app->turkish_text,EM_SETLIMITTEXT,128*1024,0);
+                {
+                    const auto turkish_original=SetWindowLongPtrW(app->turkish_text,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(text_procedure));
+                    SetWindowLongPtrW(app->turkish_text,GWLP_USERDATA,turkish_original);
+                }
+                app->confirm_action=CreateWindowW(L"BUTTON",L"Metni onayla ve \u00e7evir >",WS_CHILD|WS_TABSTOP|BS_DEFPUSHBUTTON,
+                    348,132,190,30,window,reinterpret_cast<HMENU>(static_cast<INT_PTR>(confirm_action_id)),GetModuleHandleW(nullptr),nullptr);
+                if(!app->confirm_action) return -1;
+                app->original_confirm_procedure=reinterpret_cast<WNDPROC>(SetWindowLongPtrW(app->confirm_action,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(action_procedure)));
+                app->automatic_toggle=CreateWindowW(L"BUTTON",L"Otomatik \u00e7eviri: KAPALI",WS_CHILD|WS_TABSTOP|BS_PUSHBUTTON,
+                    544,132,250,30,window,reinterpret_cast<HMENU>(static_cast<INT_PTR>(automatic_toggle_id)),GetModuleHandleW(nullptr),nullptr);
+                if(!app->automatic_toggle) return -1;
                 app->layout_text();
                 if(!SetTimer(window,2,30,nullptr)) return -1;
                 app->sync_action();
                 return 0;
             case WM_COMMAND:
                 if (LOWORD(w)==primary_action_id && HIWORD(w)==BN_CLICKED && reinterpret_cast<HWND>(l)==app->primary_action) app->primary();
+                else if (app->translation && LOWORD(w)==confirm_action_id && HIWORD(w)==BN_CLICKED &&
+                    reinterpret_cast<HWND>(l)==app->confirm_action) {
+                    app->confirm_translation();
+                    SetFocus(window);
+                }
+                else if (app->translation && LOWORD(w)==automatic_toggle_id && HIWORD(w)==BN_CLICKED &&
+                    reinterpret_cast<HWND>(l)==app->automatic_toggle) {
+                    app->toggle_automatic();
+                    app->sync_action();
+                    SetFocus(window);
+                }
+                // A user edit (not the app's own publish) marks the English
+                // review area dirty so timer ticks cannot clobber a correction.
+                else if (HIWORD(w)==EN_CHANGE && LOWORD(w)==source_text_id_base && !app->publishing_source_text)
+                    app->translation_review_dirty=true;
                 return 0;
             case WM_PAINT:
                 app->paint();
@@ -612,6 +969,8 @@ LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM w, LPARAM l) noexce
                 app->dragging = false;
                 ReleaseCapture();
                 if (app->primary_action) MoveWindow(app->primary_action,12,132,std::max(1, std::min(330,GET_X_LPARAM(l)-24)),30,TRUE);
+                if (app->confirm_action) MoveWindow(app->confirm_action,348,132,std::max(1, std::min(190,GET_X_LPARAM(l)-538)),30,TRUE);
+                if (app->automatic_toggle) MoveWindow(app->automatic_toggle,544,132,250,30,TRUE);
                 app->layout_text();
                 InvalidateRect(window, nullptr, FALSE);
                 return 0;
@@ -641,13 +1000,17 @@ LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM w, LPARAM l) noexce
 // A focused native button routes keyboard shortcuts through the owner, too.
 LRESULT CALLBACK action_procedure(HWND button, UINT message, WPARAM w, LPARAM l) noexcept {
     auto* app=reinterpret_cast<App*>(GetWindowLongPtrW(GetParent(button),GWLP_USERDATA));
-    if (app && message==WM_KEYDOWN && (w==VK_RETURN || w==VK_TAB || w==VK_ESCAPE || w=='C' || w=='R' || w==VK_BACK)) {
-        if (w==VK_RETURN) SendMessageW(app->window,WM_COMMAND,MAKEWPARAM(primary_action_id,BN_CLICKED),reinterpret_cast<LPARAM>(button));
+    if (app && message==WM_KEYDOWN && (w==VK_RETURN || w==VK_TAB || w==VK_ESCAPE || w=='C' || w=='R' || w=='S' || w==VK_BACK)) {
+        if (w==VK_RETURN && button==app->confirm_action)
+            SendMessageW(app->window,WM_COMMAND,MAKEWPARAM(confirm_action_id,BN_CLICKED),reinterpret_cast<LPARAM>(button));
+        else if (w==VK_RETURN) SendMessageW(app->window,WM_COMMAND,MAKEWPARAM(primary_action_id,BN_CLICKED),reinterpret_cast<LPARAM>(button));
         else if (w==VK_TAB) SetFocus(app->window);
         else SendMessageW(app->window,WM_KEYDOWN,w,l);
         return 0;
     }
-    return app && app->original_action_procedure ? CallWindowProcW(app->original_action_procedure,button,message,w,l) : DefWindowProcW(button,message,w,l);
+    const auto original=(app && button==app->confirm_action) ? app->original_confirm_procedure :
+        (app ? app->original_action_procedure : nullptr);
+    return original ? CallWindowProcW(original,button,message,w,l) : DefWindowProcW(button,message,w,l);
 }
 LRESULT CALLBACK text_procedure(HWND control, UINT message, WPARAM w, LPARAM l) noexcept {
     if(message==WM_KEYDOWN && w==VK_ESCAPE) { SendMessageW(GetParent(control),WM_CLOSE,0,0); return 0; }
@@ -1029,6 +1392,443 @@ void ocr_self_test(App& a) {
     require(a.ocr->shutdown_complete(),"UI destroyed before worker cleanup completed");
     std::cout<<"Generated fake-provider OCR UI self-test passed; no real engine or WGC; calls=6"<<std::endl;
 }
+// Generated scripted fake translation provider. It mirrors the gated fake OCR
+// provider: construction happens on the scheduler worker thread, the fixture
+// decides when each reply is released, and no network, credential or real
+// provider is involved. Its replies are synthetic Turkish strings invented for
+// this suite; they are never real translation quality evidence.
+struct FakeTranslationState {
+    std::mutex mutex;
+    std::condition_variable changed;
+    unsigned started=0, permits=0;
+    std::string text="Macera ba\xC5\x9Fl\xC4\xB1yor.";
+    TranslationStatus status=TranslationStatus::success;
+    // Interactive simulated launches reply immediately; fixtures gate replies.
+    bool hold_cleanup=false, release_cleanup=false, immediate=false;
+    std::vector<TranslationInput> submitted;
+    std::thread::id owner=std::this_thread::get_id();
+};
+// Exact-match synthetic pairs for generated demo text only; anything else gets
+// an honest labeled placeholder, never a presented-as-real translation.
+std::string simulated_reply(const std::string& english) {
+    if(english=="Welcome to the adventure.\nFind the hidden key.")
+        return "Maceraya ho\xC5\x9F" " geldiniz.\nGizli anahtar\xC4\xB1 bulun.";
+    if(english=="The gate is open.") return "Kap\xC4\xB1 a\xC3\xA7\xC4\xB1k.";
+    if(english=="Find the hidden key.") return "Gizli anahtar\xC4\xB1 bulun.";
+    return "[Sim\xC3\xBCle \xC3\xA7" "eviri] "+english;
+}
+class UiFakeTranslationProvider final:public TranslationProvider {
+public:
+    explicit UiFakeTranslationProvider(std::shared_ptr<FakeTranslationState> state):state_(std::move(state)) {
+        if(std::this_thread::get_id()==state_->owner) throw std::runtime_error("Translation provider constructed on UI thread");
+    }
+    ~UiFakeTranslationProvider() override {
+        std::unique_lock lock(state_->mutex);
+        state_->changed.wait_for(lock,std::chrono::seconds(5),[&]{return !state_->hold_cleanup || state_->release_cleanup;});
+    }
+    TranslationResult translate(const TranslationInput& input,std::stop_token stop,std::chrono::steady_clock::time_point) override {
+        std::stop_callback callback(stop,[&]{state_->changed.notify_all();});
+        std::unique_lock lock(state_->mutex);
+        ++state_->started;
+        state_->submitted.push_back(input);
+        state_->changed.notify_all();
+        if(!state_->immediate)
+            state_->changed.wait(lock,[&]{return state_->permits || stop.stop_requested();});
+        if(stop.stop_requested()) return {input.identity,TranslationStatus::cancelled,{}};
+        if(!state_->immediate) --state_->permits;
+        if(state_->immediate) return {input.identity,TranslationStatus::success,simulated_reply(input.source_text)};
+        return {input.identity,state_->status,state_->status==TranslationStatus::success?state_->text:std::string{}};
+    }
+private:
+    std::shared_ptr<FakeTranslationState> state_;
+};
+// The translation fixture ends with the app window closed by its own
+// orderly-shutdown check; rebuild the generated window for a following legacy
+// self-test that still needs controls.
+void recreate_window(App& a) {
+    a.closing=false; a.fatal_error=nullptr; a.window=nullptr; a.primary_action=nullptr;
+    a.turkish_text=nullptr; a.confirm_action=nullptr; a.automatic_toggle=nullptr;
+    a.source_text={}; a.original_action_procedure=nullptr; a.original_confirm_procedure=nullptr;
+    a.mode=Mode::content;
+    if(!CreateWindowW(L"CompanionRegionsDebugM3",L"Oyun \u00c7eviri Yard\u0131mc\u0131s\u0131 - B\u00f6lge Se\u00e7imi",
+        WS_OVERLAPPEDWINDOW,CW_USEDEFAULT,CW_USEDEFAULT,1080,850,nullptr,nullptr,GetModuleHandleW(nullptr),&a))
+        throw std::runtime_error("Generated window re-creation failed");
+    ShowWindow(a.window,SW_SHOW); UpdateWindow(a.window);
+}
+void translation_ui_test(App& a) {
+    // Generated owned-window translation fixture: the app's own window plus two
+    // gated fake providers (OCR and translation). No capture, engine, network
+    // or PS5 evidence is involved, and no reply here is real translation
+    // quality. One injected monotonic clock drives both schedulers so
+    // freshness, expiry and pending states stay deterministic.
+    a.single_selection=true;
+    auto ocr_state=std::make_shared<FakeOcrState>();
+    auto translation_state=std::make_shared<FakeTranslationState>();
+    const auto origin=std::chrono::steady_clock::now();
+    auto elapsed=std::make_shared<std::atomic<std::int64_t>>(0);
+    auto fixture_now=[origin,elapsed]{return origin+std::chrono::milliseconds(elapsed->load());};
+    OcrSchedulerOptions ocr_options;
+    ocr_options.now=fixture_now;
+    TranslationSchedulerOptions translation_options;
+    translation_options.now=fixture_now;
+    // The scheduler-side flags stay permissive; the app's explicit opt-in
+    // toggle gates every automatic submission.
+    translation_options.automatic_admission_enabled=true;
+    translation_options.automatic_min_source_bytes=12;
+    translation_options.provider_identity="simulated-fixture-v1";
+    a.ocr=std::make_unique<OcrScheduler>([ocr_state]{return std::make_unique<UiFakeProvider>(ocr_state);},ocr_options);
+    a.translation_now=fixture_now;
+    a.translation_max_admission_age=translation_options.max_admission_age;
+    a.translation_min_source_bytes=translation_options.automatic_min_source_bytes;
+    a.translation_max_source_bytes=translation_options.max_source_bytes;
+    a.translation=std::make_unique<TranslationScheduler>([translation_state]{return std::make_unique<UiFakeTranslationProvider>(translation_state);},translation_options);
+    a.translation_simulated=true;
+    a.translation_context_on=true;
+    configure_demo_regions(a);
+    require(a.turkish_text && a.confirm_action && a.automatic_toggle,"Translation controls missing from the generated window");
+    require(control_text(a.automatic_toggle)==L"Otomatik \u00e7eviri: KAPALI","Automatic opt-in control not visible in Turkish");
+    require(a.translation_banner()==L"\u00c7eviri: S\u0130M\u00dcLE sa\u011flay\u0131c\u0131 (sahte yan\u0131tlar) \u00b7 Ba\u011flam: a\u00e7\u0131k",
+        "Launch-bound provider/context banner missing");
+    require(a.translation->region_state().phase==TranslationPhase::waiting &&
+        a.translation->confirmed_history_size()==0,"Fresh selection did not start from an empty translation view");
+    unsigned ocr_calls=0;
+    auto ocr_observe=[&](std::int64_t time,const std::string& text) {
+        elapsed->store(time);
+        { std::lock_guard lock(ocr_state->mutex); ocr_state->text=text; ocr_state->status=OcrStatus::success; }
+        std::vector<std::byte> pixels(8*4*4,std::byte{30});
+        FrameMetadata metadata{1,++a.sequence,fixture_now(),8,4,32,PixelFormat::bgra8,ColorSpace::srgb_sdr,{}};
+        std::vector<RegionUpdate> batch;
+        batch.push_back({0,a.pipeline.generation(),{0,0,8,4},crop_frame(*Frame::copy(metadata,pixels),{0,0,8,4})});
+        a.ocr->submit(std::move(batch));
+        ++ocr_calls;
+        a.sync_ocr_text();
+    };
+    auto await_ocr_started=[&](unsigned count) {
+        std::unique_lock lock(ocr_state->mutex);
+        require(ocr_state->changed.wait_for(lock,std::chrono::seconds(5),[&]{return ocr_state->started>=count;}),
+            "Fake OCR provider did not start");
+    };
+    auto release_ocr=[&] {
+        { std::lock_guard lock(ocr_state->mutex); ++ocr_state->permits; }
+        ocr_state->changed.notify_all();
+    };
+    auto await_ocr_terminal=[&] {
+        pump_until([&]{a.service_ocr();
+            const auto state=a.ocr->region_state(0);
+            return state.phase==OcrPhase::terminal && state.status==OcrStatus::success &&
+                state.identity.sequence_id==a.sequence; });
+    };
+    auto observe=[&](std::int64_t time,const std::string& text) {
+        ocr_observe(time,text);
+        await_ocr_started(ocr_calls);
+        release_ocr();
+        await_ocr_terminal();
+    };
+    auto await_translation_started=[&](unsigned count) {
+        std::unique_lock lock(translation_state->mutex);
+        require(translation_state->changed.wait_for(lock,std::chrono::seconds(5),[&]{return translation_state->started>=count;}),
+            "Fake translation provider did not start");
+    };
+    auto release_translation=[&] {
+        { std::lock_guard lock(translation_state->mutex); ++translation_state->permits; }
+        translation_state->changed.notify_all();
+    };
+    auto script_translation=[&](std::string text,TranslationStatus status=TranslationStatus::success) {
+        std::lock_guard lock(translation_state->mutex);
+        translation_state->text=std::move(text); translation_state->status=status;
+    };
+    auto translation_calls=[&] { std::lock_guard lock(translation_state->mutex); return translation_state->started; };
+    auto submitted_inputs=[&] { std::lock_guard lock(translation_state->mutex); return translation_state->submitted; };
+    auto click_button=[&](HWND button,int id) {
+        SendMessageW(a.window,WM_COMMAND,MAKEWPARAM(id,BN_CLICKED),reinterpret_cast<LPARAM>(button));
+    };
+
+    // (a) One selection -> OCR -> English shown, then an explicit review-then-
+    // confirm translation shows the Turkish, both multiline.
+    const std::string first_english="The gate is open.\nBring the torch.";
+    const std::string first_turkish="Kap\xC4\xB1 a\xC3\xA7\xC4\xB1k.\nMe\xC5\x9F" "aleyi getir.";
+    observe(50,first_english);
+    require(control_text(a.source_text[0])==L"The gate is open.\r\nBring the torch.",
+        "English review area missing the generated OCR text");
+    require(IsWindowEnabled(a.confirm_action),"Confirm action not enabled for a fresh successful source");
+    const auto calls_before_confirm=translation_calls();
+    script_translation(first_turkish);
+    click_button(a.confirm_action,confirm_action_id);
+    {
+        // 35f63a0: the accepted submission instantly publishes an empty pending
+        // view; displayed Turkish and its metadata clear on every admission.
+        const auto pending=a.translation->region_state();
+        require(pending.phase==TranslationPhase::pending && pending.work_pending && !pending.status &&
+            pending.identity.sequence_id==a.sequence && pending.text_utf8.empty() &&
+            !pending.acquired_at && !pending.display_expires_at && !pending.from_cache,
+            "Accepted confirmation did not clear the displayed Turkish into a pending view");
+    }
+    require(control_text(a.turkish_text).empty(),"Pending admission retained the previous Turkish text");
+    require(a.translation_status()==L"\u00c7eviri yap\u0131l\u0131yor; birka\u00e7 saniye s\u00fcrebilir","Pending status copy missing");
+    await_translation_started(calls_before_confirm+1);
+    {
+        const auto submitted=submitted_inputs();
+        require(submitted.size()==1 && submitted.back().admission==TranslationAdmission::confirmed_source &&
+            submitted.back().identity.source_revision==0 && submitted.back().source_text==first_english &&
+            submitted.back().context.empty(),
+            "Confirmed submission was not the exact normalized observation text");
+    }
+    release_translation();
+    pump_until([&]{a.service_ocr(); const auto state=a.translation->region_state();
+        return state.phase==TranslationPhase::terminal && state.status==TranslationStatus::success; });
+    require(control_text(a.turkish_text)==L"Kap\u0131 a\u00e7\u0131k.\r\nMe\u015faleyi getir.",
+        "Turkish multiline area missing the synthetic translation");
+    require(a.translation->confirmed_history_size()==1,"Confirmed source did not enter the confirmed history");
+    // Correction: an edited confirmation advances the source revision; the
+    // scheduler normalizes the edited text and the in-progress review survives
+    // timer ticks for the same observation. The editing messages prove the
+    // review area is genuinely editable and raise a real EN_CHANGE.
+    SendMessageW(a.source_text[0],EM_SETSEL,0,-1);
+    SendMessageW(a.source_text[0],EM_REPLACESEL,FALSE,reinterpret_cast<LPARAM>(L"  The gate is closed!  "));
+    require(control_text(a.source_text[0])==L"  The gate is closed!  ","Review editor rejected the user edit");
+    require(a.translation_review_dirty,"User edit did not mark the review dirty");
+    for(int i=0;i<4;++i) a.service_ocr();
+    require(control_text(a.source_text[0])==L"  The gate is closed!  ","Timer ticks clobbered the in-progress review");
+    const std::string corrected_turkish="Kap\xC4\xB1 kapand\xC4\xB1.";
+    script_translation(corrected_turkish);
+    click_button(a.confirm_action,confirm_action_id);
+    await_translation_started(calls_before_confirm+2);
+    {
+        const auto submitted=submitted_inputs();
+        require(submitted.back().admission==TranslationAdmission::confirmed_source &&
+            submitted.back().identity.source_revision==1 && submitted.back().source_text=="The gate is closed!",
+            "Corrected confirmation lost the normalization or the source revision");
+    }
+    release_translation();
+    pump_until([&]{a.service_ocr(); const auto state=a.translation->region_state();
+        return state.phase==TranslationPhase::terminal && state.status==TranslationStatus::success &&
+            state.identity.source_revision==1; });
+    require(control_text(a.turkish_text)==L"Kap\u0131 kapand\u0131.","Corrected translation missing");
+    require(a.translation->confirmed_history_size()==1,"Correction duplicated the confirmed history entry");
+    a.service_ocr();
+    require(control_text(a.source_text[0])==L"The gate is open.\r\nBring the torch.",
+        "Consumed review did not return to the raw observation");
+
+    // (b) Automatic opt-in: a new source clears the old Turkish instantly
+    // while its reply is gated; a superseded old reply is discarded and never
+    // restores the old text; the new source's Turkish then appears.
+    click_button(a.automatic_toggle,automatic_toggle_id);
+    require(control_text(a.automatic_toggle)==L"Otomatik \u00e7eviri: A\u00c7IK","Automatic opt-in label missing");
+    const std::string second_english="A lantern swings above the quiet deck.";
+    const std::string third_english="Harbour bells ring across the water.";
+    const std::string third_turkish="Sular\xC4\xB1n \xC3\xB6tesinde liman \xC3\xA7" "anlar\xC4\xB1 \xC3\xA7" "alar.";
+    const auto late_base=translation_calls();
+    const auto discards_before=a.translation->discarded_completions();
+    script_translation(third_turkish);
+    observe(100,second_english);
+    {
+        const auto state=a.translation->region_state();
+        require(state.phase==TranslationPhase::pending && state.text_utf8.empty() &&
+            state.identity.sequence_id==a.sequence,
+            "Automatic admission did not clear the old Turkish instantly");
+    }
+    require(control_text(a.turkish_text).empty(),"Automatic pending retained the previous Turkish");
+    await_translation_started(late_base+1);
+    observe(150,third_english);
+    pump_until([&]{a.service_ocr(); return a.translation->discarded_completions()>discards_before; });
+    {
+        const auto state=a.translation->region_state();
+        require(state.phase==TranslationPhase::pending && state.text_utf8.empty() &&
+            state.identity.sequence_id==a.sequence,
+            "A discarded late completion changed the newer pending view");
+        require(a.translation->discarded_completions()==discards_before+1,
+            "The superseded old reply was not discarded exactly once");
+    }
+    require(control_text(a.turkish_text).empty(),"The discarded late old reply surfaced in the Turkish area");
+    await_translation_started(late_base+2);
+    release_translation();
+    pump_until([&]{a.service_ocr(); const auto state=a.translation->region_state();
+        return state.phase==TranslationPhase::terminal && state.status==TranslationStatus::success; });
+    require(control_text(a.turkish_text)==L"Sular\u0131n \u00f6tesinde liman \u00e7anlar\u0131 \u00e7alar.",
+        "The newer source's Turkish never appeared");
+    {
+        // Automatic text uses the confirmed context but never enters it.
+        const auto submitted=submitted_inputs();
+        require(submitted.back().admission==TranslationAdmission::automatic_opt_in &&
+            submitted.back().context.size()==1 && submitted.back().context.front().source_text=="The gate is closed!",
+            "Automatic admission lost the confirmed context");
+    }
+    require(a.translation->confirmed_history_size()==1,"Automatic admission leaked into the confirmed history");
+
+    // (c) Ineligible new sources (below the 12-byte floor, empty, stale) submit
+    // nothing and clear the old Turkish instead of retaining it. The floor is
+    // inclusive: exactly 12 UTF-8 bytes counts as valid short dialogue.
+    const auto calls_before_ineligible=translation_calls();
+    observe(200,"OK");
+    require(a.translation->region_state().phase==TranslationPhase::cleared &&
+        control_text(a.turkish_text).empty() && translation_calls()==calls_before_ineligible,
+        "Short automatic source retained the old Turkish or started a request");
+    require(!a.translation->region_state().work_pending,"Ineligible source queued translation work");
+    observe(250,"");
+    require(a.translation->region_state().phase==TranslationPhase::cleared &&
+        control_text(a.turkish_text).empty() && translation_calls()==calls_before_ineligible,
+        "Empty automatic source was treated as eligible");
+    observe(275,"Fire light.");
+    require(a.translation->region_state().phase==TranslationPhase::cleared &&
+        control_text(a.turkish_text).empty() && translation_calls()==calls_before_ineligible,
+        "An 11-byte automatic source was treated as eligible");
+    const std::string boundary_turkish="Ate\xC5\x9F" " yan\xC4\xB1yor.";
+    script_translation(boundary_turkish);
+    observe(300,"Fire alight.");
+    await_translation_started(calls_before_ineligible+1);
+    release_translation();
+    pump_until([&]{a.service_ocr(); const auto state=a.translation->region_state();
+        return state.phase==TranslationPhase::terminal && state.status==TranslationStatus::success; });
+    require(control_text(a.turkish_text)==L"Ate\u015f yan\u0131yor.",
+        "A 12-byte short dialogue was not admitted at the documented floor");
+    require(translation_calls()==calls_before_ineligible+1,"Floor-boundary admission ran an extra request");
+    ocr_observe(350,"This reading arrived after the admission window closed.");
+    await_ocr_started(ocr_calls);
+    elapsed->store(4350);
+    release_ocr();
+    pump_until([&]{a.service_ocr();
+        return a.ocr->region_state(0).phase==OcrPhase::terminal &&
+            a.ocr->region_state(0).identity.sequence_id==a.sequence; });
+    require(a.translation->region_state().phase==TranslationPhase::cleared &&
+        control_text(a.turkish_text).empty() && translation_calls()==calls_before_ineligible+1,
+        "Stale automatic source was admitted or retained the old Turkish");
+
+    // (d) Reselection drops both displays and the confirmed history.
+    require(a.translation->confirmed_history_size()==1,"Fixture expected one confirmed entry before reselection");
+    a.key('R');
+    require(a.mode==Mode::regions,"R did not return to selection");
+    require(control_text(a.source_text[0]).empty() && control_text(a.turkish_text).empty(),
+        "Reselection kept old displays");
+    require(a.translation->region_state().phase==TranslationPhase::cleared,"Reselection kept a live translation view");
+    configure_demo_regions(a);
+    require(a.translation->confirmed_history_size()==0,"Reselection retained confirmed history");
+    require(a.translation->region_state().phase==TranslationPhase::waiting,"Reselection did not reset the translation view");
+
+    // (e) When frames stop, display expiry passes: expired view, no fabricated text.
+    const std::string fourth_english="The cart rolls down the cobbled street.";
+    const std::string fourth_turkish="Araba ta\xC5\x9F d\xC3\xB6\xC5\x9F" "eli sokakta yuvarlan\xC4\xB1r.";
+    const auto expiry_base=translation_calls();
+    script_translation(fourth_turkish);
+    observe(4400,fourth_english);
+    await_translation_started(expiry_base+1);
+    release_translation();
+    pump_until([&]{a.service_ocr(); const auto state=a.translation->region_state();
+        return state.phase==TranslationPhase::terminal && state.status==TranslationStatus::success; });
+    require(control_text(a.turkish_text)==L"Araba ta\u015f d\u00f6\u015feli sokakta yuvarlan\u0131r.",
+        "Fresh eligible source did not translate after reselection");
+    elapsed->store(8400);
+    a.service_ocr();
+    {
+        const auto state=a.translation->region_state();
+        require(state.status==TranslationStatus::expired && state.text_utf8.empty(),
+            "No-frame expiry kept the Turkish text or fabricated a status");
+    }
+    require(control_text(a.turkish_text).empty(),"Expired Turkish stayed on screen");
+    require(a.translation_status()==L"\u00c7eviri eskidi; yeni kaynak bekleniyor","Expiry status copy missing");
+
+    // (f) A typed provider failure shows the Turkish error and the viewer
+    // continues: OCR stays usable and a later confirmed source succeeds.
+    const std::string fifth_english="The blacksmith counts her coins.";
+    const std::string sixth_english="The blacksmith hides a silver key.";
+    const std::string sixth_turkish="Demirci g\xC3\xBCm\xC3\xBC\xC5\x9F bir anahtar saklar.";
+    const auto quota_base=translation_calls();
+    script_translation("",TranslationStatus::quota_exhausted);
+    observe(8450,fifth_english);
+    await_translation_started(quota_base+1);
+    release_translation();
+    pump_until([&]{a.service_ocr(); const auto state=a.translation->region_state();
+        return state.phase==TranslationPhase::terminal && state.status==TranslationStatus::quota_exhausted; });
+    require(a.translation_status()==L"Kullan\u0131m kotas\u0131 doldu. OCR \u00e7al\u0131\u015fmaya devam eder.",
+        "Quota failure copy missing");
+    require(control_text(a.turkish_text).empty(),"Provider failure left Turkish text on screen");
+    require(control_text(a.source_text[0])==L"The blacksmith counts her coins.",
+        "OCR display died with the translation failure");
+    require(IsWindowEnabled(a.confirm_action),"Confirm action disabled by a provider failure");
+    click_button(a.automatic_toggle,automatic_toggle_id);
+    const auto recovery_base=translation_calls();
+    script_translation(sixth_turkish);
+    observe(8500,sixth_english);
+    require(translation_calls()==recovery_base,"Manual mode submitted an automatic request");
+    click_button(a.confirm_action,confirm_action_id);
+    await_translation_started(recovery_base+1);
+    release_translation();
+    pump_until([&]{a.service_ocr(); const auto state=a.translation->region_state();
+        return state.phase==TranslationPhase::terminal && state.status==TranslationStatus::success; });
+    require(control_text(a.turkish_text)==L"Demirci g\u00fcm\u00fc\u015f bir anahtar saklar.",
+        "Confirmed recovery after a provider failure failed");
+    require(a.translation->confirmed_history_size()==1,"Recovered confirmation did not enter history");
+
+    // (g) An identical-text repeat observation: the admission clears into a
+    // pending view and the retained result re-appears without a second
+    // provider request, even though the Turkish text is unchanged.
+    click_button(a.automatic_toggle,automatic_toggle_id);
+    const std::string repeated_english="The harbour lights flicker twice.";
+    const std::string repeated_turkish="Liman \xC4\xB1\xC5\x9F\xC4\xB1klar\xC4\xB1 iki kez titrer.";
+    const auto repeat_base=translation_calls();
+    const auto hits_before=a.translation->equivalence_hits();
+    script_translation(repeated_turkish);
+    observe(8550,repeated_english);
+    await_translation_started(repeat_base+1);
+    release_translation();
+    pump_until([&]{a.service_ocr(); const auto state=a.translation->region_state();
+        return state.phase==TranslationPhase::terminal && state.status==TranslationStatus::success; });
+    const auto repeated_display=control_text(a.turkish_text);
+    require(repeated_display==L"Liman \u0131\u015f\u0131klar\u0131 iki kez titrer.","First automatic repeat source missing");
+    ocr_observe(8600,repeated_english);
+    await_ocr_started(ocr_calls);
+    release_ocr();
+    // Drive the app's own admission call on the owner thread (the same call
+    // service_ocr makes) so the pending view is observable before the
+    // equivalence completion lands in the mailbox.
+    std::optional<OcrCompletion> completion;
+    const auto spin_until=std::chrono::steady_clock::now()+std::chrono::seconds(15);
+    for(;;) {
+        completion=a.ocr->poll();
+        if(completion) break;
+        require(std::chrono::steady_clock::now()<spin_until,"Repeat admission wait timed out");
+        Sleep(1);
+    }
+    a.consider_automatic_translation(completion->result);
+    {
+        const auto state=a.translation->region_state();
+        require(state.phase==TranslationPhase::pending && state.text_utf8.empty() &&
+            state.identity.sequence_id==a.sequence && state.work_pending,
+            "Identical repeat observation did not clear into a pending view first");
+    }
+    require(control_text(a.turkish_text).empty(),"Identical repeat retained the old Turkish during pending");
+    pump_until([&]{a.service_ocr(); const auto state=a.translation->region_state();
+        return state.phase==TranslationPhase::terminal && state.status==TranslationStatus::success; });
+    require(control_text(a.turkish_text)==repeated_display,
+        "Identical Turkish did not re-appear after pending (text_changed false)");
+    require(a.translation->region_state().from_cache,"Repeat completion was not an equivalence hit");
+    require(a.translation->equivalence_hits()==hits_before+1,"Equivalence hit not counted");
+    require(translation_calls()==repeat_base+1,"Repeat observation started a second provider request");
+    // Scene boundary action: confirmed history and pending work are discarded.
+    a.key('S');
+    require(a.translation->confirmed_history_size()==0,"Scene boundary retained confirmed history");
+    require(a.translation->region_state().phase==TranslationPhase::cleared &&
+        control_text(a.turkish_text).empty(),"Scene boundary retained the translation view");
+
+    // (h) Orderly close: request_shutdown, keep processing messages while the
+    // worker owns its held cleanup, then await shutdown_complete before destroy.
+    { std::lock_guard lock(translation_state->mutex); translation_state->hold_cleanup=true; }
+    SetFocus(a.turkish_text);
+    SendMessageW(a.turkish_text,WM_KEYDOWN,VK_ESCAPE,0);
+    require(a.closing && IsWindow(a.window),"Close destroyed a window whose translation worker still owns cleanup");
+    require(!a.translation->shutdown_complete(),"Translation worker finished while its cleanup was held");
+    require(SendMessageW(a.window,WM_NULL,0,0)==0,"Closing window stopped processing messages");
+    { std::lock_guard lock(translation_state->mutex); translation_state->release_cleanup=true; }
+    translation_state->changed.notify_all();
+    pump_until([&]{a.service_ocr();return !IsWindow(a.window);});
+    require(a.translation->shutdown_complete() && a.ocr->shutdown_complete(),
+        "Close finished before worker cleanup completed");
+    a.translation.reset(); a.ocr.reset(); a.translation_simulated=false;
+    // Restore the legacy internal multi-region contract harness, not a user flow.
+    a.single_selection=false; a.mode=Mode::content; a.config={};
+    std::cout<<"Generated fake-provider translation UI test passed; confirm=3 automatic_admissions=7 ineligible_clears=4 "
+        "floor_boundary_12bytes=1 late_discard=1 quota_error=1 no_frame_expiry=1 reselect_history_reset=1 scene_reset=1 "
+        "equivalence=1 orderly_close=1; synthetic replies only, no capture, engine, network or PS5 evidence"<<std::endl;
+}
 void engine_demo_test(App& a) {
     require(a.ocr!=nullptr,"Generated engine UI test requires both explicit OCR paths");
     configure_demo_regions(a);
@@ -1101,6 +1901,9 @@ int main(int argc,char** argv) {
         struct ArgumentsGuard { LPWSTR* values; ~ArgumentsGuard(){if(values) LocalFree(values);} } arguments_guard{wide_values};
         if(!wide_values || wide_count!=argc) throw std::runtime_error("Command line parsing failed");
         std::filesystem::path ocr_executable,ocr_tessdata,local_python,local_bootstrap,local_config;
+        std::filesystem::path deepl_python,deepl_bootstrap,deepl_config;
+        std::string deepl_fingerprint;
+        bool deepl_simulated=false,deepl_context_on=true,deepl_context_selected=false;
         bool demo=false,self=false,engine_test=false,run=false,subtitle_mode=false,subtitle_prepare=false;DWORD pid=0;std::uintptr_t hwnd=0;
         auto preparation_profile=OcrPreparationProfile::baseline;
         for(int i=1;i<argc;++i) {
@@ -1114,8 +1917,12 @@ int main(int argc,char** argv) {
                     "Optional --ocr-subtitle-prepare requires subtitle mode; experimental glyph_union_v2 for bright-on-dark 1080p.\n"
                     "Or --ocr-subtitle-profile <glyph_union_v2|glyph_mask_v3>; explicit experimental profile, requires subtitle mode.\n"
                     "Preparation selectors cannot repeat or combine; profiles do not establish text correctness.\n"
+                    "Translation: --deepl-simulated (scripted fake provider; synthetic replies only, never real quality).\n"
+                    "DeepL bridge: --deepl-python <absolute-python> --deepl-bootstrap <absolute-tools/deepl_translation_worker.py> "
+                    "--deepl-config <absolute-private-config> --deepl-fingerprint <64-lowercase-hex> (all four required; translation-enabled build).\n"
+                    "Display-only: --deepl-context <on|off> (launch-bound; the worker fingerprint binds one mode per launch).\n"
                     "Requires an OCR-enabled build and an explicitly verified engine/model. No engine discovery.\n"
-                    "Draw one region directly, then start; R/C: reselect; Esc: close. No saved images/settings.\n";
+                    "Draw one region directly, then start; R/C: reselect; S: scene boundary; Esc: close. No saved images/settings.\n";
                 return 0;
             }
             if(f=="--demo"&&!demo) demo=true;
@@ -1170,6 +1977,28 @@ int main(int argc,char** argv) {
                 path=wide_values[i];
 #endif
             }
+            else if(f=="--deepl-simulated"&&!deepl_simulated) {
+                deepl_simulated=true;
+            }
+            else if(f=="--deepl-python" || f=="--deepl-bootstrap" || f=="--deepl-config") {
+                auto& path=f=="--deepl-python"?deepl_python:(f=="--deepl-bootstrap"?deepl_bootstrap:deepl_config);
+                if(!path.empty()) throw std::invalid_argument("Unknown or repeated option");
+                if(++i>=argc || !*wide_values[i]) throw std::invalid_argument("Missing DeepL path");
+                path=wide_values[i];
+            }
+            else if(f=="--deepl-fingerprint") {
+                if(!deepl_fingerprint.empty()) throw std::invalid_argument("Unknown or repeated option");
+                if(++i>=argc) throw std::invalid_argument("Missing DeepL fingerprint");
+                deepl_fingerprint=argv[i];
+            }
+            else if(f=="--deepl-context"&&!deepl_context_selected) {
+                if(++i>=argc) throw std::invalid_argument("Missing DeepL context mode");
+                const std::string_view value=argv[i];
+                if(value=="on") deepl_context_on=true;
+                else if(value=="off") deepl_context_on=false;
+                else throw std::invalid_argument("DeepL context must be on or off");
+                deepl_context_selected=true;
+            }
             else if((f=="--pid"&&!pid)||(f=="--hwnd"&&!hwnd)) {
                 if(++i>=argc) throw std::invalid_argument("Missing option value");
                 const std::string_view value=argv[i]; std::uint64_t n=0;
@@ -1195,6 +2024,38 @@ int main(int argc,char** argv) {
             throw std::invalid_argument("OCR paths must be absolute local paths");
         if(local_requested && (!absolute_local(local_python) || !absolute_local(local_bootstrap) || !absolute_local(local_config)))
             throw std::invalid_argument("OCR paths must be absolute local paths");
+        // Translation provider selection mirrors the local-OCR three-path style:
+        // either the scripted simulated provider or all four explicit bridge
+        // options; the private config path is passed, never a key.
+        const bool deepl_requested=!deepl_python.empty() || !deepl_bootstrap.empty() ||
+            !deepl_config.empty() || !deepl_fingerprint.empty();
+        if(deepl_requested && (deepl_python.empty() || deepl_bootstrap.empty() ||
+            deepl_config.empty() || deepl_fingerprint.empty()))
+            throw std::invalid_argument("All four DeepL bridge options are required");
+        if(deepl_requested && deepl_simulated)
+            throw std::invalid_argument("DeepL bridge options cannot combine with the simulated provider");
+        if(deepl_requested && (self || engine_test))
+            throw std::invalid_argument("DeepL bridge options cannot combine with self-test or engine tests");
+        if(deepl_simulated && self)
+            throw std::invalid_argument("Simulated translation cannot combine with self-test");
+        if(deepl_requested) {
+#ifndef COMPANION_REGIONS_TRANSLATION
+            throw std::invalid_argument("DeepL bridge options require a translation-enabled build");
+#else
+            auto hex64=[](const std::string& value) {
+                if(value.size()!=64) return false;
+                for(const char c:value) {
+                    const auto v=static_cast<unsigned char>(c);
+                    if(!((v>='0'&&v<='9')||(v>='a'&&v<='f'))) return false;
+                }
+                return true;
+            };
+            if(!absolute_local(deepl_python) || !absolute_local(deepl_bootstrap) || !absolute_local(deepl_config))
+                throw std::invalid_argument("DeepL paths must be absolute local paths");
+            if(!hex64(deepl_fingerprint))
+                throw std::invalid_argument("DeepL fingerprint must be 64 lowercase hex characters");
+#endif
+        }
         if(self && !ocr_executable.empty()) throw std::invalid_argument("Self-test uses a fake provider; real engine paths are not accepted");
         if((self||engine_test)!=run || (self&&engine_test) || ((self||engine_test)&&(demo||pid||hwnd)) || (demo&&(pid||hwnd)) || (!demo&&!self&&!engine_test&&!pid) || (hwnd&&!pid))throw std::invalid_argument("Use --demo, explicit --pid [--hwnd], or --self-test --run");
         if(engine_test && ocr_executable.empty()) throw std::invalid_argument("Generated engine UI test requires both explicit OCR paths");
@@ -1227,11 +2088,51 @@ int main(int argc,char** argv) {
                 <<" admission="<<(subtitle_mode?"subtitle_latest_pending":"stable")<<" quality=unverified"<<std::endl;
         }
 #endif
+        // Translation provider: the real warm-worker bridge through explicit
+        // absolute paths, or the scripted simulated provider for generated
+        // demos. The single scheduler worker owns the provider; every scheduler
+        // control stays on this UI owner thread.
+        {
+            TranslationSchedulerOptions deepl_scheduler_options;
+            // The scheduler-side policy stays permissive; the app's explicit
+            // Turkish opt-in control gates every automatic submission.
+            deepl_scheduler_options.automatic_admission_enabled=true;
+            deepl_scheduler_options.provider_identity=deepl_requested?deepl_fingerprint:std::string("simulated-translation-v1");
+            app.translation_context_on=deepl_context_on;
+            app.translation_now=deepl_scheduler_options.now;
+            app.translation_max_admission_age=deepl_scheduler_options.max_admission_age;
+            app.translation_min_source_bytes=deepl_scheduler_options.automatic_min_source_bytes;
+            app.translation_max_source_bytes=deepl_scheduler_options.max_source_bytes;
+            if(deepl_requested) {
+#ifdef COMPANION_REGIONS_TRANSLATION
+                companion::windows::DeeplWorkerOptions deepl_options;
+                deepl_options.python_executable=deepl_python;
+                deepl_options.bootstrap=deepl_bootstrap;
+                deepl_options.configuration=deepl_config;
+                deepl_options.provider_fingerprint=deepl_fingerprint;
+                app.translation=std::make_unique<TranslationScheduler>([deepl_options] {
+                    return std::make_unique<companion::windows::DeeplWorkerProvider>(deepl_options);
+                },deepl_scheduler_options);
+                // Identity metadata only; no key ever crosses this line.
+                std::cout<<"translation_provider=deepl context="<<(deepl_context_on?"on":"off")
+                    <<" fingerprint_prefix="<<deepl_fingerprint.substr(0,8)<<" quality=unverified"<<std::endl;
+#endif
+            } else if(deepl_simulated) {
+                auto scripted=std::make_shared<FakeTranslationState>();
+                scripted->immediate=true;
+                app.translation=std::make_unique<TranslationScheduler>([scripted] {
+                    return std::make_unique<UiFakeTranslationProvider>(scripted);
+                },deepl_scheduler_options);
+                app.translation_simulated=true;
+                std::cout<<"translation_provider=simulated synthetic_replies_only quality=unverified"<<std::endl;
+            }
+        }
         if(!app.demo){const auto target=verify_target(pid,hwnd);runtime.result=RoInitialize(RO_INIT_MULTITHREADED);if(FAILED(runtime.result))throw std::runtime_error("WinRT initialization failed");app.source=std::make_unique<companion::windows::WindowCaptureSource>(reinterpret_cast<std::uintptr_t>(target),companion::windows::CaptureBounds{},pid);app.source->start();}
         WNDCLASSW wc{};wc.lpfnWndProc=procedure;wc.hInstance=GetModuleHandleW(nullptr);wc.lpszClassName=L"CompanionRegionsDebugM3";wc.hCursor=LoadCursorW(nullptr,MAKEINTRESOURCEW(32515));if(!RegisterClassW(&wc))throw std::runtime_error("Window class registration failed");
         if(!CreateWindowW(wc.lpszClassName,L"Oyun \u00c7eviri Yard\u0131mc\u0131s\u0131 - B\u00f6lge Se\u00e7imi",WS_OVERLAPPEDWINDOW,CW_USEDEFAULT,CW_USEDEFAULT,1080,850,nullptr,nullptr,wc.hInstance,&app))throw std::runtime_error("Window creation failed");
         ShowWindow(app.window,SW_SHOW);UpdateWindow(app.window);
-        if(self){single_selection_test(app);self_test(app);three_region_ocr_test(app);subtitle_ui_test(app);ocr_self_test(app);return 0;}
+        if(self){single_selection_test(app);self_test(app);three_region_ocr_test(app);subtitle_ui_test(app);
+            translation_ui_test(app);recreate_window(app);ocr_self_test(app);return 0;}
         if(engine_test){engine_demo_test(app);return 0;}
         if(!SetTimer(app.window,1,30,nullptr))throw std::runtime_error("Timer creation failed");
         MSG msg{};int status;while((status=GetMessageW(&msg,nullptr,0,0))>0){TranslateMessage(&msg);DispatchMessageW(&msg);}if(status<0)throw std::runtime_error("Message loop failed");return 0;
