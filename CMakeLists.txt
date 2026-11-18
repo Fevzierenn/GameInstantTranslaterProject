@@ -70,6 +70,15 @@ if(WIN32 AND COMPANION_BUILD_WINDOWS_OCR)
         add_test(NAME local_ocr_fixture_requires_run COMMAND ${CMAKE_COMMAND}
             "-DCLI=$<TARGET_FILE:local_ocr_fixture_cli>" "-DEXPECTED=explicit_run_and_four_paths_required"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/expect_cli_failure.cmake")
+        add_test(NAME local_ocr_fixture_measure_requires_paths COMMAND ${CMAKE_COMMAND}
+            "-DCLI=$<TARGET_FILE:local_ocr_fixture_cli>" "-DCLI_ARGS=--measure"
+            "-DEXPECTED=explicit_measure_and_five_arguments_required"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/expect_cli_failure.cmake")
+        add_test(NAME local_ocr_fixture_measure_rejects_repeats COMMAND ${CMAKE_COMMAND}
+            "-DCLI=$<TARGET_FILE:local_ocr_fixture_cli>"
+            "-DCLI_ARGS=--measure;C:/python.exe;C:/boot.py;C:/cfg.json;C:/corpus.tsv;9"
+            "-DEXPECTED=measure_repeats_must_be_1_to_6"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/expect_cli_failure.cmake")
         add_test(NAME ocr_fixture_cli_help COMMAND ocr_fixture_cli --help)
         add_test(NAME ocr_fixture_cli_requires_flags COMMAND ${CMAKE_COMMAND}
             "-DCLI=$<TARGET_FILE:ocr_fixture_cli>"

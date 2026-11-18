@@ -67,6 +67,10 @@ bool valid_utf8(const std::string& text) {
     }
     return true;
 }
+std::int64_t elapsed_us(std::chrono::steady_clock::time_point begin,
+                        std::chrono::steady_clock::time_point end) {
+    return std::chrono::duration_cast<std::chrono::microseconds>(end-begin).count();
+}
 struct Pipe {
     Handle parent, child, event;
     OVERLAPPED operation{};
@@ -142,6 +146,8 @@ struct LocalOcrProvider::State {
     std::uint64_t request_id=0;
     std::chrono::steady_clock::time_point startup_deadline{};
     OcrStatus failure=OcrStatus::unavailable;
+    LocalOcrStartupTiming startup{};
+    LocalOcrStageTiming stage{};
     explicit State(LocalOcrOptions value) : options(std::move(value)) {}
     ~State() { close(); }
     void close() {
@@ -254,40 +260,75 @@ struct LocalOcrProvider::State {
 };
 LocalOcrProvider::LocalOcrProvider(LocalOcrOptions options) : state_(std::make_unique<State>(std::move(options))) {
     const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(30);
-    if(!state_->start({},deadline) || !state_->await_ready({},deadline)) state_->close();
+    // Observation only; startup policy and cleanup behavior are unchanged.
+    const auto begin=std::chrono::steady_clock::now();
+    const bool started=state_->start({},deadline);
+    state_->startup.process_start_us=elapsed_us(begin,std::chrono::steady_clock::now());
+    ++state_->startup.attempts;
+    if(started) {
+        const auto ready_begin=std::chrono::steady_clock::now();
+        const bool ready=state_->await_ready({},deadline);
+        state_->startup.ready_us=elapsed_us(ready_begin,std::chrono::steady_clock::now());
+        if(!ready) state_->close();
+    } else state_->close();
 }
 LocalOcrProvider::~LocalOcrProvider()=default;
 bool LocalOcrProvider::available() const noexcept {return state_->ready;}
+LocalOcrStartupTiming LocalOcrProvider::startup_timing() const noexcept {return state_->startup;}
+LocalOcrStageTiming LocalOcrProvider::last_request_timing() const noexcept {return state_->stage;}
 OcrResult LocalOcrProvider::recognize(const OcrInput& input,std::stop_token stop,
         std::chrono::steady_clock::time_point deadline) {
     auto result=[&](OcrStatus status,std::string text={}) { return OcrResult{input.identity,status,std::move(text)}; };
+    // Observation only; request policy, deadlines and cleanup are unchanged.
+    state_->stage={};
     if(stop.stop_requested()) return result(OcrStatus::cancelled);
     if(!input.image || !input.width || !input.height || input.width>1920 || input.height>1080 ||
        input.image->pixels().size()!=input.width*input.height) return result(OcrStatus::invalid_input);
-    if(!state_->process && !state_->start(stop,deadline)) { const auto status=state_->failure;state_->close();return result(status); }
-    if(!state_->ready && !state_->await_ready(stop,deadline)) {
-        const auto status=state_->failure;
-        // Before any request bytes are sent a caller timeout can leave the
-        // bounded startup in progress for the next latest-frame request.
-        if(status!=OcrStatus::timeout || std::chrono::steady_clock::now()>=state_->startup_deadline) state_->close();
-        return result(status);
+    if(!state_->process) {
+        const auto restart_begin=std::chrono::steady_clock::now();
+        const bool started=state_->start(stop,deadline);
+        state_->stage.restart_start_us=elapsed_us(restart_begin,std::chrono::steady_clock::now());
+        state_->stage.restarted=true;
+        state_->startup.process_start_us=state_->stage.restart_start_us;
+        ++state_->startup.attempts;
+        if(!started) { const auto status=state_->failure;state_->close();return result(status); }
+    }
+    if(!state_->ready) {
+        const auto ready_begin=std::chrono::steady_clock::now();
+        const bool ready=state_->await_ready(stop,deadline);
+        state_->stage.restart_ready_us=elapsed_us(ready_begin,std::chrono::steady_clock::now());
+        state_->startup.ready_us=state_->stage.restart_ready_us;
+        if(!ready) {
+            const auto status=state_->failure;
+            // Before any request bytes are sent a caller timeout can leave the
+            // bounded startup in progress for the next latest-frame request.
+            if(status!=OcrStatus::timeout || std::chrono::steady_clock::now()>=state_->startup_deadline) state_->close();
+            return result(status);
+        }
     }
     const auto id=++state_->request_id;
     auto header=std::to_string(id)+" "+std::to_string(input.width)+" "+std::to_string(input.height)+" "+
         std::to_string(input.image->pixels().size())+"\n";
-    if(!state_->transfer(state_->input,true,header.data(),header.size(),stop,deadline) ||
-       !state_->transfer(state_->input,true,const_cast<std::uint8_t*>(input.image->pixels().data()),input.image->pixels().size(),stop,deadline)) {
-        const auto status=state_->failure;state_->close();return result(status);
-    }
-    if(!state_->line(header,stop,deadline)) { const auto status=state_->failure;state_->close();return result(status); }
+    const auto write_begin=std::chrono::steady_clock::now();
+    const bool wrote=state_->transfer(state_->input,true,header.data(),header.size(),stop,deadline) &&
+       state_->transfer(state_->input,true,const_cast<std::uint8_t*>(input.image->pixels().data()),input.image->pixels().size(),stop,deadline);
+    state_->stage.write_us=elapsed_us(write_begin,std::chrono::steady_clock::now());
+    if(!wrote) { const auto status=state_->failure;state_->close();return result(status); }
+    const auto reply_begin=std::chrono::steady_clock::now();
+    const bool replied=state_->line(header,stop,deadline);
+    state_->stage.reply_wait_us=elapsed_us(reply_begin,std::chrono::steady_clock::now());
+    if(!replied) { const auto status=state_->failure;state_->close();return result(status); }
     std::uint64_t response_id=0;unsigned status=0;std::size_t size=0;std::string extra;
     std::istringstream parsed(header);
     if(!(parsed>>response_id>>status>>size) || (parsed>>extra) || response_id!=id || status>5 || size>16384 || (status && size)) {
         state_->close();return result(OcrStatus::invalid_output);
     }
     std::string text(size,'\0');
-    if(size && !state_->transfer(state_->output,false,text.data(),text.size(),stop,deadline)) {
-        const auto failed=state_->failure;state_->close();return result(failed);
+    if(size) {
+        const auto read_begin=std::chrono::steady_clock::now();
+        const bool read=state_->transfer(state_->output,false,text.data(),text.size(),stop,deadline);
+        state_->stage.read_us=elapsed_us(read_begin,std::chrono::steady_clock::now());
+        if(!read) { const auto failed=state_->failure;state_->close();return result(failed); }
     }
     if(stop.stop_requested()) { state_->close();return result(OcrStatus::cancelled); }
     if(std::chrono::steady_clock::now()>=deadline) { state_->close();return result(OcrStatus::timeout); }

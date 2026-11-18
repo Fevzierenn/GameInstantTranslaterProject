@@ -29,7 +29,7 @@ Use four spaces, `snake_case` functions/variables/files and `PascalCase` types. 
 
 ## Agent Workflow and Communication
 
-Communicate with the user in Turkish; write code, comments and engineering documents in English. At task start, announce requested/configured models and distinguish runtime evidence. Use `gpt-6.1-sol` with medium reasoning for coordination, architecture, implementation and review. Astra is not a mandatory decision manager; do not escalate to it without a new user request. Prefer one agent to conserve tokens; use focused specialists only when useful, at most three concurrently, with separate file ownership. Verify routing; never substitute silently. Record selected public handoffs/results with `tools/write-agent-event.ps1`; summaries must be labelled. Never log private reasoning or secrets.
+Communicate with the user in Turkish; write code, comments and engineering documents in English. At task start, announce requested/configured models and distinguish runtime evidence. Use `opencode-go/glm-5.3` for coordination, architecture, implementation and review. The earlier `gpt-6.1-sol`/medium preference was removed by explicit user directive on 2026-11-18; all project work runs on the user's configured OpenCode Go subscription, and subagent dispatch to other providers requires working credits. Astra is not a mandatory decision manager; do not escalate to it without a new user request. Prefer one agent to conserve tokens; use focused specialists only when useful, at most three concurrently, with separate file ownership. Verify routing; never substitute silently. Record selected public handoffs/results with `tools/write-agent-event.ps1`; summaries must be labelled. Never log private reasoning or secrets.
 
 ## Contributions and Security
 
