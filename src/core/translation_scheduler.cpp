@@ -382,12 +382,10 @@ bool TranslationScheduler::submit(TranslationObservation value) {
         // Bound the pending replacement: the superseded request is stopped.
         s.stop_active();
     }
-    if (s.view.phase == TranslationPhase::terminal) {
-        // Retain the displayed Turkish until the replacement completes.
-        s.view.identity = value.identity;
-    } else {
-        s.view = {value.identity, TranslationPhase::pending, {}, {}, {}, {}, {}, false, false};
-    }
+    // Publish an empty pending view until a completion matches this source.
+    s.view = {};
+    s.view.identity = value.identity;
+    s.view.phase = TranslationPhase::pending;
     s.changed.notify_all();
     return true;
 }

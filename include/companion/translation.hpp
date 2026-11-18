@@ -120,6 +120,8 @@ struct TranslationRegionState {
 
 struct TranslationCompletion {
     TranslationResult result;
+    // Compares with the last accepted success. Refresh the view from
+    // region_state() even when identical Turkish text returns after pending.
     bool text_changed = false;
 };
 
@@ -189,6 +191,7 @@ public:
     // age-gated. Automatic admissions require the opt-in flag, a fresh
     // observation and the documented length policy; they never enter the
     // confirmed history. Older identities than the latest submit are ignored.
+    // An accepted submission clears the displayed text and enters pending.
     // Returns false when the submission was rejected or ignored.
     bool submit(TranslationObservation value);
     // Identity-stale completions are discarded; automatic completions past the

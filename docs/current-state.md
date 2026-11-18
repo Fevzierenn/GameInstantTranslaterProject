@@ -34,7 +34,9 @@ Transport interruptions retained flushed prefixes and resumed only uncovered ran
 
 Validation: seven synthetic report/protocol tests,15 report-backend tests and15 persistent lifecycle tests pass through three focused CTest suites. Debug/Release configurations regenerated successfully; two new suites are registered. Earlier full86/86 Debug/Release results remain historical, not a claimed new full88-test run. No native source changed in this report task.
 
-NEXT: use the [release backlog and agent handoffs](roadmap.md#work-packages-and-ownership). P0's parent-side stage measurement has a verified result; its remaining work is child-side detection/recognition instrumentation with unchanged behavior. P1's selection-level audit is complete: the baseline local profile stays the supported-profile proposal and small/stylized world text is the open fidelity gap. P2's contract, fake-worker bridge and the authorized narrow real smoke (2/2, synthetic sources) are complete; P3 can wire the viewer against `companion/translation.hpp` with the documented simulated provider or the real adapter. Live quality, end-to-end delay and TV/controller continuity require the integrated trial on a confirmed game target.
+P2 display regression fixed: an accepted replacement now immediately clears the previously displayed Turkish and its metadata while the new observation is pending. Existing valid cache hits are still delivered through the completion path. The fake-worker test reproduced the stale view on the previous code. After the fix, both native builds and both full CTest suites passed 93/93. Viewer code must refresh `region_state()` after admission and completion, even when `text_changed` is false for identical Turkish output.
+
+NEXT: assign P3 viewer wiring against `companion/translation.hpp` and the existing P2 bridge, starting with a simulated provider. Continue P0 child-side profiling and P1 small/stylized text quality work in parallel. Live quality, end-to-end delay and TV/controller continuity require the integrated trial on a confirmed game target. See the [updated release backlog](roadmap.md#work-packages-and-ownership).
 
 ## Implemented Runtime
 

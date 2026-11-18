@@ -216,6 +216,12 @@ void test_success_round_trip(const std::filesystem::path& child, const std::file
     check(read_count(config) == 1, "One child request so far");
     const DWORD warm_pid = read_pid(config);
     check(scheduler.submit(observation(2, 0, "A lantern swings above the deck.")), "Second submission admitted");
+    view = scheduler.region_state();
+    check(view.identity == TranslationIdentity{7, 11, 1, 2, 0, 0}, "Pending view names the second source");
+    check(view.phase == TranslationPhase::pending && view.work_pending && !view.status,
+        "Second source is pending while its reply is unconsumed");
+    check(view.text_utf8.empty() && !view.acquired_at && !view.display_expires_at && !view.from_cache,
+        "Pending view carries no text or metadata from the first result");
     completions.await_entries(scheduler, 2);
     const auto& second = completions.entries[1].result;
     check(second.status == TranslationStatus::success, "Warm success");
