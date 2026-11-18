@@ -18,6 +18,7 @@ add_library(companion_core
     src/core/regions.cpp
     src/core/region_pipeline.cpp
     src/core/ocr_scheduler.cpp
+    src/core/translation_scheduler.cpp
     src/core/subtitle_preparation.cpp
     src/core/subtitle_presentation.cpp
     src/adapters/mock/mock_frame_source.cpp)
@@ -118,6 +119,28 @@ if(WIN32 AND COMPANION_BUILD_WINDOWS_OCR)
     endif()
 endif()
 
+option(COMPANION_BUILD_WINDOWS_TRANSLATION "Build optional Windows DeepL warm-worker bridge" ${WIN32})
+if(WIN32 AND COMPANION_BUILD_WINDOWS_TRANSLATION)
+    add_library(companion_windows_translation src/adapters/windows/deepl_worker_provider.cpp)
+    target_link_libraries(companion_windows_translation PUBLIC companion_core PRIVATE bcrypt)
+    target_compile_definitions(companion_windows_translation PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+    companion_warnings(companion_windows_translation)
+    if(BUILD_TESTING)
+        # Fake-worker tests are explicit offline fixtures; ordinary CTest never
+        # loads a credential, spawns the real worker or calls the network.
+        add_executable(deepl_worker_fake_child tests/deepl_worker_fake_child.cpp)
+        target_link_libraries(deepl_worker_fake_child PRIVATE shell32 bcrypt)
+        target_compile_features(deepl_worker_fake_child PRIVATE cxx_std_20)
+        target_compile_definitions(deepl_worker_fake_child PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+        companion_warnings(deepl_worker_fake_child)
+        add_executable(deepl_worker_provider_tests tests/deepl_worker_provider_tests.cpp)
+        target_link_libraries(deepl_worker_provider_tests PRIVATE companion_windows_translation)
+        target_compile_definitions(deepl_worker_provider_tests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+        companion_warnings(deepl_worker_provider_tests)
+        add_test(NAME deepl_worker_provider_tests COMMAND deepl_worker_provider_tests $<TARGET_FILE:deepl_worker_fake_child>)
+        set_tests_properties(deepl_worker_provider_tests PROPERTIES TIMEOUT 120)
+    endif()
+endif()
 option(COMPANION_BUILD_WINDOWS_CAPTURE "Build Windows Graphics Capture spike" ${WIN32})
 option(COMPANION_BUILD_VIDEO_VALIDATION "Build explicit local-video validation tool (installed libVLC required at runtime)" OFF)
 if(WIN32 AND COMPANION_BUILD_VIDEO_VALIDATION AND COMPANION_BUILD_WINDOWS_OCR)
