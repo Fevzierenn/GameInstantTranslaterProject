@@ -173,6 +173,9 @@ if(WIN32 AND COMPANION_BUILD_VIDEO_VALIDATION AND COMPANION_BUILD_WINDOWS_OCR)
                 add_test(NAME video_report_tests COMMAND ${Python3_EXECUTABLE}
                     "${CMAKE_CURRENT_SOURCE_DIR}/tests/video_report_tests.py")
                 set_tests_properties(video_report_tests PROPERTIES TIMEOUT 30)
+                add_test(NAME ocr_fidelity_audit_tests COMMAND ${Python3_EXECUTABLE}
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/ocr_fidelity_audit_tests.py")
+                set_tests_properties(ocr_fidelity_audit_tests PROPERTIES TIMEOUT 30)
             endif()
         endif()
         add_test(NAME video_review_export_help COMMAND video_review_export --help)
