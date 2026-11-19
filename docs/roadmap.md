@@ -1,6 +1,6 @@
 ﻿# Windows PS5 Translation Delivery Roadmap
 
-Updated 2026-11-18. Start with [current state](current-state.md). This is the active backlog for the first supported Windows release. Historical plans and experiment reports remain evidence for their own scope. The user assigns the work packages below.
+Updated 2026-11-19. Start with [current state](current-state.md). This is the active backlog for the first supported Windows release. Historical plans and experiment reports remain evidence for their own scope.
 
 ## Product requirements
 
@@ -17,7 +17,7 @@ Updated 2026-11-18. Start with [current state](current-state.md). This is the ac
 | --- | --- | --- |
 | Capture and gameplay | Historical user-reported 30+ minute TV/controller pass. A separate five-second capture obtained 245 window frames and a 1080p PNG. The single-region viewer has shown a Chiaki preview and English OCR. See [M0](m0-status.md), [M2](m2-verification.md) and [UI verification](ocr-ui-verification.md). | A current trial with OCR and Turkish enabled, recovery and explicit target selection in the supported setup. |
 | Region and OCR | The frozen 27-selection saved-video audit found 18/28 judged items exact and 14/15 completely referenced regions exact for both local profiles. Neither emitted text on the four verified blanks. See the [selected-region audit](ocr-region-reference-audit.md). | Six judged items were missed and other items differed. Small/stylized text and layout fidelity remain open. Baseline local OCR is the proposal for further evaluation. The launcher still defaults to Tesseract. |
-| Translation | The native scheduler and warm DeepL bridge passed fake-worker checks and two real API requests with synthetic sources. The earlier three-video batch produced 3,498 translated intervals. See [current state](current-state.md) and the [video report](video-ocr-report.md). | Connect Turkish to the native window through P3. Verify automatic admission and recovery in the viewer, translation quality and end-to-end timing. |
+| Translation | The native viewer displays Turkish beside English. Its generated fixture covers admission and recovery. The DeepL bridge passed two real API requests with synthetic sources. The three-video batch produced 3,498 translated intervals. See [current state](current-state.md) and the [video report](video-ocr-report.md). | Visually accept the viewer, review Turkish meaning and measure end-to-end timing. Verify the integrated DeepL game flow on a confirmed target. |
 | Performance | The saved 18-case region corpus ran four times in native Release with 72 successes. Total warm p50 was 2.19 s and p95 was 2.57 s. Almost all elapsed time was spent waiting for the OCR child. See [stage measurements](native-latency-measurement.md). | Separate child integrity and inference stages before optimization. Then measure host acquisition to Turkish display with the integrated viewer. |
 | Verification and delivery | Component tests and their evidence scope are recorded in [current state](current-state.md). | Full build and tests of the final integrated commit, a clean-user setup trial, a verified supported dependency set and release instructions. |
 
@@ -50,17 +50,23 @@ The sequencing below lets product integration progress with deterministic fixtur
 - Newly accepted requests now publish an empty pending view for the new observation. A matching completion restores Turkish text, including identical output and cache hits. The fake-worker regression checks that an accepted second source immediately drops the first source's text and display metadata.
 - Reuse confirmed-source and opt-in automatic admissions. Keep automatically read sources out of confirmed history. Carry the provider fingerprint setup and worker readiness behavior into P3/P6.
 
-### P3 · Connect translation to the viewer and finish recovery UI · implemented; live trial pending
+### P3 · Connect translation to the viewer and finish recovery UI · visual and live acceptance pending
 
 **Owner and files.** `apps/regions_debug/main.cpp` and its app-owned UI fixtures, plus the launcher seam in `tools/start-live-ocr.ps1`.
 
 - The viewer wiring landed in `a315838`: a TranslationScheduler beside the OCR scheduler with the same session/region-generation binding, separate multiline English/Turkish areas, review-then-confirm submission, an explicit Turkish opt-in for automatic admission (12-byte floor; stale or ineligible sources clear the old Turkish), launch-bound context display, invalidation on reselection/source loss/stop/close, and Turkish typed error copy while OCR stays usable.
-- Follow-up fixes separate consecutive confirmations on one observation by advancing `source_revision` per distinct normalized text (returning to the raw text is a new revision; an identical re-confirm uses the equivalence path; a rejected submission never reports confirmed), and clear the old Turkish in manual mode when the source changes, while identical new-frame text clears and requests nothing. The generated fixture asserts that A's late reply never appears after B and that a manual source change clears instantly with the late reply discarded.
+- Follow-up fixes separate consecutive confirmations on one observation by advancing `source_revision` per distinct normalized text. Returning to the raw text creates a new revision, identical re-confirmation uses the equivalence path, and rejected submissions retain their rejected status. The generated fixture asserts that A's late reply never appears after B and that a manual source change clears instantly with the late reply discarded.
 - Manual source changes are detected against the raw OCR behind the approved translation. The approved edit stays separate. The generated fixture checks that repeated raw OCR neither cancels the pending corrected translation nor clears its displayed result.
 - The launcher maps `-TranslationEngine none|simulated|deepl` onto the viewer's five DeepL flags with a config-derived interpreter and context and an offline fingerprint; `-ValidateOnly` checks prerequisites without a window, capture or API call. See [launcher contract](live-translation-launch.md).
 - Full CTest passes 101/101 in Debug and Release. Everything to date is generated/synthetic evidence: a live run with the real DeepL bridge requires a user-confirmed Chiaki game target, and live UI observations belong to P5's trial, not to this package's fixtures.
 
 - A failed OCR read preserves a fresh Turkish result until its existing expiry. Confirm during the live trial whether that behavior is preferable to immediate clearing. Rejected submissions receive generic UI copy. P4 owns the app-side timestamped event hook and should separate worker warm-up from steady state. The worker has no readiness handshake.
+
+#### Viewer readability
+
+1. **Implemented.** Use labeled English and Turkish panels with more room for multiline text. Both use Segoe UI, default to 16 pt, and share session-local controls from 12 to 32 pt. Give the game preview its own space and keep the selected rectangle stable when resizing. Keep diagnostic thumbnails in the OCR-only view.
+2. **Visual acceptance.** On Windows at 100%, 125% and 150% scaling, check Turkish letters, multiline wrapping and scrolling at the minimum and maximum text sizes. Check the minimum window size, maximize/restore, and moving the window between monitors. Verify editing, keyboard focus, confirmation and reselecting an area with translation running. Record clipping, unreadable states or focus issues with sanitized generated evidence.
+3. **Live acceptance.** Include player readability and convenience in P5. Check that pending, error, recovered and expired states are clear while the player uses the TV and controller.
 
 ### P4 · Accept Turkish quality and end-to-end responsiveness · open
 
@@ -88,7 +94,7 @@ The sequencing below lets product integration progress with deterministic fixtur
 
 ## Assignment order and release decision
 
-1. Assign P4 to measure and review the integrated P3 viewer. Keep P0 child measurements and P1 OCR quality work in parallel with distinct file ownership.
+1. Complete P3 visual acceptance and begin P4 clean-source review and integrated timing. Keep P0 child measurements and P1 OCR quality work in parallel with distinct file ownership.
 2. P6 starts its clean Windows setup work in parallel and prepares a reproducible candidate for P5.
 3. P5 validates the same candidate on PS5 when the target is available. P6 completes the clean setup, final build and release evidence. Track readiness at the integrated commit, not at individual branches.
 

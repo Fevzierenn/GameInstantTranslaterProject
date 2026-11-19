@@ -1,6 +1,6 @@
 # Session Handoff
 
-Updated: 2026-11-18. Turkish conversation; English engineering files. The user removed the GPT-6.1 Sol / medium preference on 2026-11-18 and directed that all coordination, architecture, implementation and review run on `opencode-go/glm-5.3` (user-configured OpenCode Go subscription; a Sol subagent dispatch failed on exhausted pay-as-you-go credits, so the single-agent policy is also the fallback). No mandatory Astra manager/escalation. Configuration is not independent runtime identity attestation.
+Updated: 2026-11-19. Turkish conversation; English engineering files. The workspace is configured for `opencode-go/glm-5.3`. The user allowed GLM delegation for the viewer increment. This session's collaboration tool did not expose GLM and the integrator worked without delegation. Configuration is not independent runtime identity attestation.
 
 ## Current Task and Live State
 
@@ -42,7 +42,9 @@ Latest milestone (P3 fixes + launcher): two viewer defects are fixed and the lau
 
 P3 follow-up: manual-mode invalidation now compares successive raw OCR text separately from the edited translation input. A repeated OCR observation preserves a pending or displayed corrected translation. A changed observation still clears it and cancels pending work. The generated viewer fixture reproduced the cancellation on the prior code and now covers both pending and displayed repeat cases. Both owned-window self-tests and both full CTest runs passed after the fix (101/101 per build). The actual local OCR and DeepL configuration passed launcher `-ValidateOnly` offline.
 
-NEXT: P4 owns the main window's Turkish quality and total delay measurement. Begin clean-source review and add app-side timestamps for end-to-end measurement. Continue P0 child-side profiling and P1 small/stylized text quality work in parallel. P6 carries the launcher into the supported setup. Live quality, end-to-end delay and TV/controller continuity require the integrated trial on a confirmed game target. See the [updated release backlog](roadmap.md#work-packages-and-ownership).
+P3 viewer readability: the running translation view puts the preview above labeled English and Turkish multiline panels. Both use Segoe UI at 16 pt by default. The size buttons change both by 2 pt within 12–32 pt for the current session. Panel height follows the window and diagnostic thumbnails remain in the OCR-only view. Both generated owned-window runs passed for Turkish-specific uppercase/lowercase characters, long-line wrapping, size limits, minimum-window control bounds, selection geometry, and unchanged text and request counts after resize. Both full CTest presets passed 101/101 during this increment, with the final Debug viewer CLI subset also passing 35/35. The Windows visual inspection tool failed to initialize, so monitor scaling and visual acceptance are pending.
+
+NEXT: visually accept the viewer at 100%, 125% and 150% Windows scaling, including focus, wrapping and scrolling. Start P4 with clean-source Turkish review and app-side end-to-end timestamps. Continue P0 child-side profiling and P1 small/stylized text work. P6 prepares a reproducible setup for the P5 trial. Live quality, delay and TV/controller continuity require a confirmed game target. See the [release backlog](roadmap.md#work-packages-and-ownership).
 
 ## Implemented Runtime
 

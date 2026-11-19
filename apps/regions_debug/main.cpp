@@ -38,10 +38,28 @@ LRESULT CALLBACK action_procedure(HWND, UINT, WPARAM, LPARAM) noexcept;
 LRESULT CALLBACK text_procedure(HWND, UINT, WPARAM, LPARAM) noexcept;
 std::wstring control_text(HWND control);
 constexpr int primary_action_id = 1001, confirm_action_id = 1002, automatic_toggle_id = 1003;
+constexpr int smaller_text_id = 1004, larger_text_id = 1005;
+constexpr int min_text_points = 12, max_text_points = 32, text_point_step = 2;
 // Region 0 is the single-selection English review area.
 constexpr int source_text_id_base = 9001;
 using namespace companion;
 struct Rect { double x, y, w, h; };
+struct TranslationLayout {
+    RECT english, turkish, smaller_button, larger_button;
+    LONG top;
+};
+TranslationLayout translation_layout(const RECT& client) {
+    constexpr LONG margin = 12, gap = 12, button_width = 76;
+    const auto panel_width = (client.right - 2 * margin - gap) / 2;
+    const auto top = client.bottom - std::clamp(client.bottom / 3, 190L, 360L) - margin;
+    return {
+        {margin, top + 74, margin + panel_width, client.bottom - margin},
+        {margin + panel_width + gap, top + 74, client.right - margin, client.bottom - margin},
+        {client.right - margin - 2 * button_width - 4, top, client.right - margin - button_width - 4, top + 26},
+        {client.right - margin - button_width, top, client.right - margin, top + 26},
+        top
+    };
+}
 enum class Mode { content, regions, running };
 struct Thumbnail { std::uint64_t sequence=0; int width=0, height=0; std::vector<std::byte> pixels; };
 // Identity bridge for translation submissions: the translation identity copies
@@ -102,6 +120,10 @@ struct App {
     // (35f63a0: an accepted submission clears the old Turkish instantly).
     std::unique_ptr<TranslationScheduler> translation;
     HWND turkish_text=nullptr, confirm_action=nullptr, automatic_toggle=nullptr;
+    HWND smaller_text=nullptr, larger_text=nullptr;
+    // The two child editors borrow this font until they are destroyed or rebound.
+    HFONT translation_font=nullptr;
+    int translation_text_points=16;
     WNDPROC original_confirm_procedure=nullptr;
     bool translation_automatic=false;     // Explicit user opt-in for hands-free admission.
     bool translation_context_on=true;    // Launch-bound, display-only; the provider fingerprint binds one mode per launch.
@@ -178,11 +200,15 @@ struct App {
         if (window && IsWindow(window)) DestroyWindow(window);
     }
     const FramePtr& displayed() const { return frozen ? frozen : preview; }
+    bool translation_panels_visible() const {
+        return translation && single_selection && mode==Mode::running && !closing && !fatal_error;
+    }
     Rect viewport() const {
         RECT client{}; GetClientRect(window,&client);
         const auto& frame=displayed(); if(!frame) return {0,0,0,0};
         const double top=single_selection?178.0:208.0;
-        const double reserve=single_selection?(mode==Mode::running?280.0:18.0):297.0;
+        const double reserve=translation_panels_visible() ? client.bottom-translation_layout(client).top+12 :
+            single_selection?(mode==Mode::running?280.0:18.0):297.0;
         const double w=std::max(1L,client.right-24), h=std::max(1.0,client.bottom-top-reserve);
         const auto& m=frame->metadata();
         const double scale=std::min(w/static_cast<double>(m.width),h/static_cast<double>(m.height));
@@ -417,7 +443,7 @@ struct App {
                 const auto& m=displayed()->metadata(); config.session_id=m.session_id; config.frame_width=m.width; config.frame_height=m.height;
                 pipeline.configure(config); run_events=0; frozen.reset(); mode=Mode::running;
                 configure_ocr();
-                message=L"\u0130zleme ba\u015flad\u0131. Hen\u00fcz kararl\u0131 de\u011fi\u015fim yok; canl\u0131 b\u00f6lgeler a\u015fa\u011f\u0131da";
+                message=L"\u0130zleme ba\u015flad\u0131. \u0130lk okuma bekleniyor.";
             }
         }
         sync_action();
@@ -835,25 +861,53 @@ struct App {
         GetWindowTextW(turkish_text,current.data(),length+1); current.resize(static_cast<std::size_t>(length));
         if(current!=value) SetWindowTextW(turkish_text,value.c_str());
     }
+    void set_translation_font(int points) {
+        const auto dc = GetDC(window);
+        const int dpi = dc ? GetDeviceCaps(dc,LOGPIXELSY) : 96;
+        if (dc) ReleaseDC(window,dc);
+        const int height = -MulDiv(points,dpi,72);
+        const auto font = CreateFontW(height,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,
+            OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI");
+        if (!font) return;
+        SendMessageW(source_text[0],WM_SETFONT,reinterpret_cast<WPARAM>(font),TRUE);
+        SendMessageW(turkish_text,WM_SETFONT,reinterpret_cast<WPARAM>(font),TRUE);
+        if (translation_font) DeleteObject(translation_font);
+        translation_font = font;
+        translation_text_points = points;
+        EnableWindow(smaller_text,points > min_text_points);
+        EnableWindow(larger_text,points < max_text_points);
+    }
     void layout_text() {
         RECT client{}; GetClientRect(window,&client);
+        if (client.right < 36 || client.bottom < 200 || IsIconic(window)) return;
+        const bool translated = translation_panels_visible();
+        const auto layout = translation_layout(client);
+        auto move = [](HWND control, const RECT& bounds) {
+            MoveWindow(control,bounds.left,bounds.top,bounds.right-bounds.left,bounds.bottom-bounds.top,TRUE);
+        };
         const int slot=std::max(1L,(client.right-24)/3);
+        if (translation && single_selection) {
+            const int first_width = std::min(330,slot-6);
+            const int confirm_width = std::min(190,slot-6);
+            MoveWindow(primary_action,12,132,first_width,30,TRUE);
+            MoveWindow(confirm_action,18+first_width,132,confirm_width,30,TRUE);
+            MoveWindow(automatic_toggle,24+first_width+confirm_width,132,std::min(250,slot),30,TRUE);
+        }
         for(std::size_t i=0;i<source_text.size();++i) if(source_text[i]) {
             const bool visible=!single_selection || (mode==Mode::running && i==0);
             ShowWindow(source_text[i],visible?SW_SHOW:SW_HIDE);
-            MoveWindow(source_text[i],single_selection?12:12+static_cast<int>(i)*slot,client.bottom-85,
+            if (translated && i==0) move(source_text[i],layout.english);
+            else MoveWindow(source_text[i],single_selection?12:12+static_cast<int>(i)*slot,client.bottom-85,
                 std::max(1L,single_selection?client.right-24:static_cast<LONG>(slot-12)),73,TRUE);
         }
-        if(!turkish_text || !single_selection) return;
-        // Two separate multiline display areas in one window: raw English on the
-        // left, Turkish translation on the right, both readable while running.
-        const bool visible=mode==Mode::running && !closing && !fatal_error;
-        ShowWindow(turkish_text,visible?SW_SHOW:SW_HIDE);
-        if(visible) {
-            const int half=std::max(1L,(client.right-36)/2);
-            MoveWindow(source_text[0],12,client.bottom-85,half,73,TRUE);
-            MoveWindow(turkish_text,12+half+12,client.bottom-85,
-                std::max(1L,client.right-24-half-12),73,TRUE);
+        if (!turkish_text) return;
+        for (const auto control : {turkish_text,smaller_text,larger_text})
+            if (control) ShowWindow(control,translated ? SW_SHOW : SW_HIDE);
+        if (translated) {
+            if (!translation_font) set_translation_font(translation_text_points);
+            move(turkish_text,layout.turkish);
+            move(smaller_text,layout.smaller_button);
+            move(larger_text,layout.larger_button);
         }
     }
     void begin_close() {
@@ -912,7 +966,7 @@ struct App {
             text(12,68,local_engine && local_readiness->load()==0?L"Yerel OCR haz\u0131rlan\u0131yor; birka\u00e7 saniye bekleyin...":
                 local_engine && local_readiness->load()==2?L"Yerel OCR a\u00e7\u0131lamad\u0131; yap\u0131land\u0131rmay\u0131 kontrol edip pencereyi yeniden a\u00e7\u0131n.":message,24);
             text(12,98,L"T\u00fcm yaz\u0131lar\u0131 se\u00e7imin i\u00e7inde b\u0131rak\u0131n. R: yeniden se\u00e7"+
-                std::wstring(translation?L" | S: sahne s\u0131n\u0131r\u0131 | Onayla ve \u00e7evir: alt d\u00fc\u011fme":L"")+L" | Esc: kapat",24);
+                std::wstring(translation?L" | S: sahne s\u0131n\u0131r\u0131":L"")+L" | Esc: kapat",24);
         } else {
         text(12,8,demo?L"YAPAY DEMO - oyun g\u00f6r\u00fcnt\u00fcs\u00fc al\u0131nm\u0131yor":L"Oyun penceresi g\u00f6r\u00fcnt\u00fcs\u00fc - b\u00f6lge se\u00e7imi denemesi");
         const auto title=mode==Mode::content ? L"ADIM 1 / 3: Oyun alan\u0131n\u0131 se\u00e7in" :
@@ -943,11 +997,23 @@ struct App {
             if(dragging) outline(dc,{static_cast<double>(std::min(start.x,finish.x)),static_cast<double>(std::min(start.y,finish.y)),static_cast<double>(std::abs(start.x-finish.x)),static_cast<double>(std::abs(start.y-finish.y))},RGB(255,255,255));
         }
         if(single_selection && mode!=Mode::running) return;
+        if (translation_panels_visible()) {
+            const auto layout = translation_layout(client);
+            auto label = [&](LONG left, LONG right, LONG y, const std::wstring& value) {
+                RECT bounds{left,y,right,y+22};
+                DrawTextW(dc,value.c_str(),-1,&bounds,DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX);
+            };
+            label(layout.english.left,layout.english.right,layout.top+5,L"\u0130ngilizce kaynak");
+            label(layout.turkish.left,layout.smaller_button.left-8,layout.top+5,L"T\u00fcrk\u00e7e \u00e7eviri");
+            label(layout.english.left,layout.english.right,layout.top+29,ocr_status(0));
+            label(layout.english.left,layout.english.right,layout.top+50,presentation_status(0));
+            label(layout.turkish.left,layout.turkish.right,layout.top+29,translation_status());
+            label(layout.turkish.left,layout.turkish.right,layout.top+50,translation_provenance());
+            return;
+        }
         const int slot=std::max(1L,(client.right-24)/(single_selection?1:3));
         const int card=std::max(1,(slot-12)/2);
-        // With translation wired the status rows split: OCR on the left half,
-        // Turkish translation state on the right half.
-        const int status_width=(translation&&single_selection)?std::max(1,(slot-24)/2):std::max(1,slot-12);
+        const int status_width=std::max(1,slot-12);
         for(std::size_t i=0;i<(single_selection?1:live_thumbnails.size());++i) {
             const int x=12+static_cast<int>(i)*slot;
             auto draw_card=[&](int left,const Thumbnail& t,const std::wstring& label) {
@@ -965,13 +1031,6 @@ struct App {
             const auto provenance=presentation_status(i);
             RECT provenance_bounds{x,client.bottom-108,x+status_width,client.bottom-87};
             DrawTextW(dc,provenance.c_str(),-1,&provenance_bounds,DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX);
-            if(translation && single_selection) {
-                const int right=x+status_width+24;
-                RECT translation_status_bounds{right,client.bottom-137,right+status_width,client.bottom-112};
-                DrawTextW(dc,translation_status().c_str(),-1,&translation_status_bounds,DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX);
-                RECT translation_provenance_bounds{right,client.bottom-108,right+status_width,client.bottom-87};
-                DrawTextW(dc,translation_provenance().c_str(),-1,&translation_provenance_bounds,DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX);
-            }
         }
 
     }
@@ -1021,6 +1080,11 @@ LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM w, LPARAM l) noexce
                 app->automatic_toggle=CreateWindowW(L"BUTTON",L"Otomatik \u00e7eviri: KAPALI",WS_CHILD|WS_TABSTOP|BS_PUSHBUTTON,
                     544,132,250,30,window,reinterpret_cast<HMENU>(static_cast<INT_PTR>(automatic_toggle_id)),GetModuleHandleW(nullptr),nullptr);
                 if(!app->automatic_toggle) return -1;
+                app->smaller_text=CreateWindowW(L"BUTTON",L"Yaz\u0131 -",WS_CHILD|WS_TABSTOP|BS_PUSHBUTTON,
+                    0,0,1,1,window,reinterpret_cast<HMENU>(static_cast<INT_PTR>(smaller_text_id)),GetModuleHandleW(nullptr),nullptr);
+                app->larger_text=CreateWindowW(L"BUTTON",L"Yaz\u0131 +",WS_CHILD|WS_TABSTOP|BS_PUSHBUTTON,
+                    0,0,1,1,window,reinterpret_cast<HMENU>(static_cast<INT_PTR>(larger_text_id)),GetModuleHandleW(nullptr),nullptr);
+                if (!app->smaller_text || !app->larger_text) return -1;
                 app->layout_text();
                 if(!SetTimer(window,2,30,nullptr)) return -1;
                 app->sync_action();
@@ -1036,6 +1100,14 @@ LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM w, LPARAM l) noexce
                     reinterpret_cast<HWND>(l)==app->automatic_toggle) {
                     app->toggle_automatic();
                     app->sync_action();
+                    SetFocus(window);
+                }
+                else if (app->translation_panels_visible() && HIWORD(w)==BN_CLICKED &&
+                    ((LOWORD(w)==smaller_text_id && reinterpret_cast<HWND>(l)==app->smaller_text) ||
+                    (LOWORD(w)==larger_text_id && reinterpret_cast<HWND>(l)==app->larger_text))) {
+                    const int step = LOWORD(w)==smaller_text_id ? -text_point_step : text_point_step;
+                    const int points = std::clamp(app->translation_text_points+step,min_text_points,max_text_points);
+                    if (points!=app->translation_text_points) app->set_translation_font(points);
                     SetFocus(window);
                 }
                 // A user edit (not the app's own publish) marks the English
@@ -1070,13 +1142,19 @@ LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM w, LPARAM l) noexce
                 if(app->single_selection && app->dragging) app->frozen.reset();
                 app->dragging = false;
                 return 0;
+            case WM_GETMINMAXINFO:
+                if (app->translation && app->single_selection) {
+                    auto* info = reinterpret_cast<MINMAXINFO*>(l);
+                    info->ptMinTrackSize.x = std::max(info->ptMinTrackSize.x,720L);
+                    info->ptMinTrackSize.y = std::max(info->ptMinTrackSize.y,550L);
+                }
+                return 0;
             case WM_SIZE:
                 if(app->single_selection) app->frozen.reset();
                 app->dragging = false;
                 ReleaseCapture();
-                if (app->primary_action) MoveWindow(app->primary_action,12,132,std::max(1, std::min(330,GET_X_LPARAM(l)-24)),30,TRUE);
-                if (app->confirm_action) MoveWindow(app->confirm_action,348,132,std::max(1, std::min(190,GET_X_LPARAM(l)-538)),30,TRUE);
-                if (app->automatic_toggle) MoveWindow(app->automatic_toggle,544,132,250,30,TRUE);
+                if (app->primary_action && !(app->translation && app->single_selection))
+                    MoveWindow(app->primary_action,12,132,std::max(1, std::min(330,GET_X_LPARAM(l)-24)),30,TRUE);
                 app->layout_text();
                 InvalidateRect(window, nullptr, FALSE);
                 return 0;
@@ -1086,6 +1164,12 @@ LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM w, LPARAM l) noexce
                 if (app->source) app->source->stop();
                 PostQuitMessage(0);
                 return 0;
+            case WM_NCDESTROY:
+                if (app->translation_font) {
+                    DeleteObject(app->translation_font);
+                    app->translation_font=nullptr;
+                }
+                break;
             }
         }
     } catch (...) {
@@ -1169,6 +1253,8 @@ void single_selection_test(App& a) {
     a.primary();
     require(a.mode==Mode::running && a.pipeline.configured() && a.config.regions.size()==1,
         "Single start failed to configure one region");
+    require(!IsWindowVisible(a.turkish_text) && !IsWindowVisible(a.larger_text) &&
+        !IsWindowVisible(a.smaller_text),"OCR-only mode showed translation controls");
     a.key('R');
     require(a.mode==Mode::regions && a.config.regions.empty() && !a.frozen && !a.action_ready(),
         "Reselect retained old region or froze the view");
@@ -1554,6 +1640,7 @@ private:
 void recreate_window(App& a) {
     a.closing=false; a.fatal_error=nullptr; a.window=nullptr; a.primary_action=nullptr;
     a.turkish_text=nullptr; a.confirm_action=nullptr; a.automatic_toggle=nullptr;
+    a.smaller_text=nullptr; a.larger_text=nullptr;
     a.source_text={}; a.original_action_procedure=nullptr; a.original_confirm_procedure=nullptr;
     a.mode=Mode::content;
     if(!CreateWindowW(L"CompanionRegionsDebugM3",L"Oyun \u00c7eviri Yard\u0131mc\u0131s\u0131 - B\u00f6lge Se\u00e7imi",
@@ -1590,6 +1677,7 @@ void translation_ui_test(App& a) {
     a.translation=std::make_unique<TranslationScheduler>([translation_state]{return std::make_unique<UiFakeTranslationProvider>(translation_state);},translation_options);
     a.translation_simulated=true;
     a.translation_context_on=true;
+    a.preview=a.demo_frame();
     configure_demo_regions(a);
     require(a.turkish_text && a.confirm_action && a.automatic_toggle,"Translation controls missing from the generated window");
     require(control_text(a.automatic_toggle)==L"Otomatik \u00e7eviri: KAPALI","Automatic opt-in control not visible in Turkish");
@@ -1652,7 +1740,12 @@ void translation_ui_test(App& a) {
     // (a) One selection -> OCR -> English shown, then an explicit review-then-
     // confirm translation shows the Turkish, both multiline.
     const std::string first_english="The gate is open.\nBring the torch.";
-    const std::string first_turkish="Kap\xC4\xB1 a\xC3\xA7\xC4\xB1k.\nMe\xC5\x9F" "aleyi getir.";
+    const std::wstring expected_turkish=
+        L"Kap\u0131 a\u00e7\u0131k.\r\nMe\u015faleyi getir.\r\n\u00c7\u011e\u0130\u00d6\u015e\u00dc \u00e7\u011f\u0131\u00f6\u015f\u00fc\r\n"
+        L"Bu sat\u0131r dar pencerede okunabilmesi i\u00e7in birden fazla sat\u0131ra b\u00f6l\u00fcnecek kadar uzun.";
+    auto provider_turkish=expected_turkish;
+    std::erase(provider_turkish,L'\r');
+    const auto first_turkish=App::narrow_text(provider_turkish);
     observe(50,first_english);
     require(control_text(a.source_text[0])==L"The gate is open.\r\nBring the torch.",
         "English review area missing the generated OCR text");
@@ -1682,9 +1775,64 @@ void translation_ui_test(App& a) {
     release_translation();
     pump_until([&]{a.service_ocr(); const auto state=a.translation->region_state();
         return state.phase==TranslationPhase::terminal && state.status==TranslationStatus::success; });
-    require(control_text(a.turkish_text)==L"Kap\u0131 a\u00e7\u0131k.\r\nMe\u015faleyi getir.",
+    require(control_text(a.turkish_text)==expected_turkish,
         "Turkish multiline area missing the synthetic translation");
     require(a.translation->confirmed_history_size()==1,"Confirmed source did not enter the confirmed history");
+    auto font_height = [](HWND control) {
+        const auto font = reinterpret_cast<HFONT>(SendMessageW(control,WM_GETFONT,0,0));
+        LOGFONTW details{};
+        require(font && GetObjectW(font,sizeof(details),&details)==sizeof(details) &&
+            std::wstring_view(details.lfFaceName)==L"Segoe UI","Translation editor font missing");
+        return -details.lfHeight;
+    };
+    const int original_height = font_height(a.turkish_text);
+    require(a.translation_text_points==16 && font_height(a.source_text[0])==original_height &&
+        IsWindowVisible(a.smaller_text) && IsWindowVisible(a.larger_text),"Translation readability controls missing");
+    click_button(a.larger_text,larger_text_id);
+    require(font_height(a.turkish_text)>original_height &&
+        font_height(a.turkish_text)==font_height(a.source_text[0]),"Increasing text size did not update both editors");
+    for (int points=18;points<=max_text_points;points+=text_point_step)
+        click_button(a.larger_text,larger_text_id);
+    require(a.translation_text_points==max_text_points && !IsWindowEnabled(a.larger_text),"Maximum text size was not enforced");
+    require(SendMessageW(a.turkish_text,EM_GETLINECOUNT,0,0)>4,"Long translation did not wrap at maximum text size");
+    for (int points=max_text_points;points>=min_text_points;points-=text_point_step)
+        click_button(a.smaller_text,smaller_text_id);
+    require(a.translation_text_points==min_text_points && !IsWindowEnabled(a.smaller_text),"Minimum text size was not enforced");
+    click_button(a.larger_text,larger_text_id);
+    click_button(a.larger_text,larger_text_id);
+    require(font_height(a.turkish_text)==original_height,"Text size did not return to its original value");
+    auto bounds = [](HWND control) {
+        RECT rect{};
+        require(GetWindowRect(control,&rect)!=FALSE,"Could not read translation control bounds");
+        return rect;
+    };
+    const auto original_window = bounds(a.window);
+    const auto original_editor = bounds(a.turkish_text);
+    const auto selection = a.config.regions.front();
+    const auto generation = a.pipeline.generation();
+    require(SetWindowPos(a.window,nullptr,0,0,720,550,SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE)!=FALSE,
+        "Could not resize the generated viewer");
+    const auto english_bounds = bounds(a.source_text[0]);
+    const auto turkish_bounds = bounds(a.turkish_text);
+    RECT client{};
+    GetClientRect(a.window,&client);
+    MapWindowPoints(a.window,nullptr,reinterpret_cast<POINT*>(&client),2);
+    require(english_bounds.left>=client.left && english_bounds.right<turkish_bounds.left &&
+        english_bounds.bottom==turkish_bounds.bottom && turkish_bounds.right<=client.right &&
+        turkish_bounds.bottom<=client.bottom && turkish_bounds.bottom-turkish_bounds.top>=116 &&
+        original_editor.bottom-original_editor.top>turkish_bounds.bottom-turkish_bounds.top &&
+        bounds(a.smaller_text).left>=turkish_bounds.left && bounds(a.larger_text).right<=turkish_bounds.right &&
+        bounds(a.automatic_toggle).right<=client.right,"Resized translation controls overlap or leave the client area");
+    const auto preview = a.viewport();
+    require(preview.w>0 && preview.h>0 && client.top+preview.y+preview.h<=bounds(a.larger_text).top &&
+        a.pipeline.generation()==generation && a.config.regions.size()==1 &&
+        a.config.regions.front().x==selection.x && a.config.regions.front().y==selection.y &&
+        a.config.regions.front().width==selection.width && a.config.regions.front().height==selection.height,
+        "Resizing overlapped the game preview or changed the OCR selection");
+    require(SetWindowPos(a.window,nullptr,0,0,original_window.right-original_window.left,original_window.bottom-original_window.top,
+        SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE)!=FALSE,"Could not restore the generated viewer size");
+    require(control_text(a.turkish_text)==expected_turkish && control_text(a.source_text[0])==L"The gate is open.\r\nBring the torch." &&
+        translation_calls()==calls_before_confirm+1,"Text size or resize changed the displayed text or submitted a translation");
     // Correction: an edited confirmation advances the source revision; the
     // scheduler normalizes the edited text and the in-progress review survives
     // timer ticks for the same observation. The editing messages prove the
