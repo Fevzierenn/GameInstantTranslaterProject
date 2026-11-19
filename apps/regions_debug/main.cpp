@@ -46,8 +46,10 @@ enum class Mode { content, regions, running };
 struct Thumbnail { std::uint64_t sequence=0; int width=0, height=0; std::vector<std::byte> pixels; };
 // Identity bridge for translation submissions: the translation identity copies
 // the observing OCR scheduler's scope (session, region generation, OCR epoch,
-// observation sequence, region index); source_revision distinguishes an edited
-// confirmation of the same observation (0 raw, 1 corrected).
+// observation sequence, region index); source_revision separates consecutive
+// confirmations of the same observation. The app advances it per DISTINCT
+// normalized text so an earlier confirmation's late reply can never surface
+// over a newer confirmation of the same observation.
 TranslationIdentity translation_identity(const OcrIdentity& identity, std::uint64_t revision) {
     TranslationIdentity value;
     value.session_id=identity.session_id;
@@ -57,6 +59,33 @@ TranslationIdentity translation_identity(const OcrIdentity& identity, std::uint6
     value.source_revision=revision;
     value.region_index=identity.region_index;
     return value;
+}
+// Mirrors the translation scheduler's source normalization (fold CRLF to LF,
+// trim ASCII space, reject controls other than newline/tab plus DEL) so the
+// app's revision and bound-source comparisons agree with what submit() admits.
+// Review text is already valid UTF-8 through narrow_text(); the scheduler
+// remains the authority and still rejects anything this helper rejects.
+bool normalize_source_text(std::string& text) {
+    for(std::size_t i=0;i<text.size();) {
+        if(text[i]=='\r') {
+            text[i]='\n';
+            if(i+1<text.size() && text[i+1]=='\n') text.erase(i+1,1);
+        }
+        ++i;
+    }
+    const auto space=[](unsigned char c) {
+        return c==' ' || c=='\t' || c=='\n' || c=='\r' || c=='\f' || c=='\v';
+    };
+    std::size_t begin=0, end=text.size();
+    while(begin<end && space(static_cast<unsigned char>(text[begin]))) ++begin;
+    while(end>begin && space(static_cast<unsigned char>(text[end-1]))) --end;
+    text.erase(end);
+    text.erase(0,begin);
+    for(const char c:text) {
+        const auto value=static_cast<unsigned char>(c);
+        if((value<0x20 && value!='\n' && value!='\t') || value==0x7f) return false;
+    }
+    return true;
 }
 // All source, pipeline, frame and window operations belong to the message-loop thread.
 struct App {
@@ -80,6 +109,23 @@ struct App {
     bool translation_review_dirty=false;  // The user typed into the English review area.
     bool publishing_source_text=false;   // Guards EN_CHANGE bookkeeping during programmatic publish.
     std::uint64_t translation_published_sequence=0;
+    // App-side confirmation ledger, owner thread only. Consecutive
+    // confirmations on ONE OCR observation advance the source revision per
+    // DISTINCT normalized text; re-confirming the same normalized text keeps
+    // the revision so the scheduler's equivalence path serves it without a
+    // new provider request. Returning to the raw observation text after
+    // corrections is a new distinct revision, never a reuse or reset. The
+    // ledger is scoped to the observing identity and restarts on every new
+    // observation, reselection or source change.
+    bool translation_revision_started=false;
+    TranslationIdentity translation_revision_observation{};
+    std::uint64_t translation_revision=0;
+    std::string translation_last_confirmed;
+    // Normalized source text the current Turkish display is bound to: the
+    // text of the last ADMITTED submission (confirmed or automatic). A new
+    // OCR observation with different text clears the display in both modes;
+    // an identical observation leaves the display untouched.
+    std::string translation_bound_source;
     std::function<std::chrono::steady_clock::time_point()> translation_now=[] { return std::chrono::steady_clock::now(); };
     // Mirrored scheduler admission policy so ineligible automatic sources clear
     // the old Turkish instead of leaving a stale translation on screen.
@@ -196,6 +242,8 @@ struct App {
         if (turkish_text) SetWindowTextW(turkish_text,L"");
         publishing_source_text=false;
         translation_review_dirty=false; translation_published_sequence=0;
+        translation_revision_started=false; translation_last_confirmed.clear();
+        translation_bound_source.clear();
         for(auto& t:thumbnails) t={};
         for(auto& t:live_thumbnails) t={};
         selection_preview=false; live_sampled=false; live_sequence=0;
@@ -298,6 +346,8 @@ struct App {
             // work and the display; nothing crosses a selection boundary.
             translation->configure(config.session_id,pipeline.generation());
             translation_review_dirty=false;
+            translation_revision_started=false; translation_last_confirmed.clear();
+            translation_bound_source.clear();
             // The English area becomes the review/correction editor; the
             // scheduler normalizes whatever the confirm action submits.
             for (auto control:source_text) if (control) SendMessageW(control,EM_SETREADONLY,FALSE,0);
@@ -351,8 +401,10 @@ struct App {
         if(key=='S' && translation && mode==Mode::running) {
             // Scene boundary: confirmed history is discarded and pending/retained
             // results are invalidated so no old-scene context or completion
-            // survives into the new scene.
+            // survives into the new scene. The display is empty, so nothing
+            // stays bound to a source either.
             translation->advance_scene();
+            translation_bound_source.clear();
             sync_translation_text();
             message=L"Sahne s\u0131n\u0131r\u0131 i\u015flendi: onayl\u0131 ge\u00e7mi\u015f ve bekleyen \u00e7eviri temizlendi";
         }
@@ -652,33 +704,60 @@ struct App {
     }
     // Review-then-confirm: the user reviewed (and may have corrected) the
     // displayed English. Identity and acquisition come from the current OCR
-    // observation; the scheduler normalizes the submitted text, and an edited
-    // confirmation advances the source revision so a still-in-flight automatic
-    // request for the raw text can never deliver over the correction.
+    // observation; the app normalizes exactly like the scheduler and keeps a
+    // per-observation revision ledger so every DISTINCT confirmed text gets a
+    // monotonically advancing source revision. A late reply for an earlier
+    // revision is therefore identity-stale and can never surface over a newer
+    // confirmation of the same observation.
     void confirm_translation() {
         if(!translation_confirm_ready()) return;
         const auto state=ocr->region_state(0);
         std::string text;
         try { text=narrow_text(control_text(source_text[0])); }
         catch(const std::exception&) { message=L"Onaylanan metin okunamad\u0131: ge\u00e7ersiz karakterler"; return; }
-        // The multiline control reports CRLF; fold it to the observation's LF
-        // form so an unedited review compares equal and keeps revision 0.
-        std::string folded;
-        folded.reserve(text.size());
-        for(std::size_t i=0;i<text.size();++i) {
-            if(text[i]=='\r' && i+1<text.size() && text[i+1]=='\n') continue;
-            folded.push_back(text[i]);
+        // Fold and trim exactly like the scheduler's normalization so the
+        // revision ledger and the scheduler's admitted text agree.
+        std::string normalized=text;
+        const bool normalizable=normalize_source_text(normalized);
+        std::string normalized_raw=state.text_utf8;
+        (void)normalize_source_text(normalized_raw);
+        const auto observation=translation_identity(state.identity,0);
+        // Revision for this confirmation: a fresh observation starts at 0 (the
+        // raw text); every distinct confirmed text advances monotonically, and
+        // returning to the raw text after corrections is a new revision, never
+        // a reuse or reset. Re-confirming the same normalized text keeps the
+        // revision so the scheduler's equivalence path serves it.
+        std::uint64_t revision=translation_revision;
+        if(normalizable) {
+            std::string last=translation_last_confirmed;
+            if(!translation_revision_started || translation_revision_observation!=observation) last.clear();
+            if(last.empty()) revision=normalized==normalized_raw?0:1;
+            else if(normalized==last) revision=translation_revision;
+            else revision=translation_revision+1;
         }
-        TranslationObservation observation;
-        observation.identity=translation_identity(state.identity,folded==state.text_utf8?0:1);
-        observation.source_text=std::move(folded);
-        observation.admission=TranslationAdmission::confirmed_source;
-        observation.acquired_at=state.acquired_at.value_or(translation_now());
-        // A rejected confirmation publishes a typed invalid_input view; an
-        // accepted one publishes the empty pending view that instantly clears
-        // the previous Turkish (35f63a0).
-        translation->submit(observation);
+        TranslationObservation observation_value;
+        observation_value.identity=translation_identity(state.identity,revision);
+        observation_value.source_text=std::move(text);
+        observation_value.admission=TranslationAdmission::confirmed_source;
+        observation_value.acquired_at=state.acquired_at.value_or(translation_now());
+        if(!translation->submit(observation_value)) {
+            // Rejected confirmation: never report the source as confirmed and
+            // never touch the revision ledger. The scheduler's typed rejection
+            // (or the untouched current view) surfaces through the status copy.
+            translation_review_dirty=false;
+            message=L"Onaylanamad\u0131: \u00e7evrilemez veya eski metin. OCR \u00e7al\u0131\u015fmaya devam eder.";
+            sync_translation_text();
+            sync_action();
+            return;
+        }
+        translation_revision=revision;
+        translation_last_confirmed=std::move(normalized);
+        translation_revision_observation=observation;
+        translation_revision_started=true;
+        translation_bound_source=translation_last_confirmed;
         translation_review_dirty=false;
+        // An accepted confirmation publishes the empty pending view that
+        // instantly clears the previous Turkish (35f63a0).
         message=L"Metin onayland\u0131; \u00e7eviri bekleniyor";
         sync_translation_text();
         sync_action();
@@ -693,7 +772,8 @@ struct App {
     // explicit opt-in. Ineligible observations (empty, below the 12-byte floor,
     // oversized or stale) never submit; they clear the old Turkish so a stale
     // translation never survives a newer source. Automatic text never enters
-    // the confirmed history; the scheduler enforces that structurally.
+    // the confirmed history; the scheduler enforces that structurally. An
+    // admitted submission binds the display to its normalized source text.
     void consider_automatic_translation(const OcrResult& result) {
         if(!translation || !translation_automatic || result.status!=OcrStatus::success) return;
         const auto now=translation_now();
@@ -708,10 +788,36 @@ struct App {
             observation.admission=TranslationAdmission::automatic_opt_in;
             observation.acquired_at=result.acquired_at;
             // A scheduler policy rejection also counts as ineligible.
-            if(!translation->submit(observation)) translation->clear_region();
+            if(translation->submit(observation)) {
+                std::string bound=result.text_utf8;
+                (void)normalize_source_text(bound);
+                translation_bound_source=std::move(bound);
+            } else {
+                translation->clear_region();
+                translation_bound_source.clear();
+            }
         } else {
             translation->clear_region();
+            translation_bound_source.clear();
         }
+        sync_translation_text();
+    }
+    // A fresh region-0 OCR observation drives the Turkish display in BOTH
+    // modes. Automatic mode admits or clears per the eligibility policy
+    // above. Manual mode tracks the normalized source the display is bound
+    // to: an observation with DIFFERENT text clears the old Turkish
+    // immediately through the scheduler's trusted clear (cancelling pending
+    // work, so a late reply for the old source is discarded before display),
+    // while an observation IDENTICAL to the bound source does nothing at all.
+    void consider_translation_observation(const OcrResult& result) {
+        if(!translation) return;
+        if(translation_automatic) { consider_automatic_translation(result); return; }
+        if(result.status!=OcrStatus::success) return;
+        std::string source=result.text_utf8;
+        const bool identical=normalize_source_text(source) && source==translation_bound_source;
+        if(identical) return;
+        translation->clear_region();
+        translation_bound_source.clear();
         sync_translation_text();
     }
     // The Turkish area always re-reads region_state(): the pending view clears
@@ -770,9 +876,11 @@ struct App {
         if(ocr) {
             if(auto completion=ocr->poll()) {
                 if(subtitle_mode && subtitle_presentation) subtitle_presentation->consume(completion->result);
-                // Hands-free admission hooks the fresh region-0 observation.
+                // Every fresh region-0 observation drives the translation
+                // display: automatic admission under the opt-in, or the
+                // manual-mode bound-source clear/no-op logic.
                 if(translation && completion->result.identity.region_index==0)
-                    consider_automatic_translation(completion->result);
+                    consider_translation_observation(completion->result);
             }
             sync_ocr_text();
         }
@@ -1809,6 +1917,274 @@ void translation_ui_test(App& a) {
     require(a.translation->region_state().phase==TranslationPhase::cleared &&
         control_text(a.turkish_text).empty(),"Scene boundary retained the translation view");
 
+    // (g2) Manual mode (automatic opt-in off): an app-side revision ledger
+    // separates consecutive confirmations on ONE observation, and the Turkish
+    // display follows the source text without any provider request. Every
+    // reply below is a synthetic fixture string, never translation quality.
+    click_button(a.automatic_toggle,automatic_toggle_id);
+    require(control_text(a.automatic_toggle)==L"Otomatik \u00e7eviri: KAPALI","Manual mode label missing");
+    auto edit_review=[&](const std::wstring& text) {
+        SendMessageW(a.source_text[0],EM_SETSEL,0,-1);
+        SendMessageW(a.source_text[0],EM_REPLACESEL,FALSE,reinterpret_cast<LPARAM>(text.c_str()));
+    };
+    // Distinct corrections A then B on the same observation: A's reply stays
+    // gated until after B's confirmation, is then discarded for its superseded
+    // revision and never reaches the screen, while B's Turkish displays.
+    const std::string ledger_raw="The gate is open. Bring the torch.";
+    const std::string correction_a="The gate is closed. Bring the lantern.";
+    const std::string correction_b="The gate is locked. Bring the key.";
+    const std::string correction_a_turkish="Kap\xC4\xB1 kapand\xC4\xB1. Feneri getir.";
+    const std::string correction_b_turkish="Kap\xC4\xB1 kilitli. Anahtar\xC4\xB1 getir.";
+    observe(8700,ledger_raw);
+    const auto revision_base=translation_calls();
+    const auto revision_discards=a.translation->discarded_completions();
+    script_translation(correction_a_turkish);
+    edit_review(L"  The gate is closed. Bring the lantern.  ");
+    click_button(a.confirm_action,confirm_action_id);
+    await_translation_started(revision_base+1);
+    {
+        const auto submitted=submitted_inputs();
+        require(submitted.back().identity.source_revision==1 &&
+            submitted.back().source_text==correction_a,
+            "The first distinct correction did not advance to revision 1");
+    }
+    script_translation(correction_b_turkish);
+    edit_review(L"The gate is locked. Bring the key.");
+    click_button(a.confirm_action,confirm_action_id);
+    {
+        // submit() publishes the pending view synchronously; B's provider call
+        // cannot start while A's reply is still held in flight.
+        const auto pending=a.translation->region_state();
+        require(pending.phase==TranslationPhase::pending && pending.text_utf8.empty() &&
+            pending.identity.source_revision==2,
+            "The second distinct correction did not advance to revision 2");
+    }
+    // The first correction's reply was held gated until after B's confirmation;
+    // released late, it must be discarded exactly once and never displayed.
+    pump_until([&]{a.service_ocr(); return a.translation->discarded_completions()>revision_discards; });
+    require(a.translation->discarded_completions()==revision_discards+1,
+        "The superseded first correction was not discarded exactly once");
+    require(control_text(a.turkish_text).empty(),
+        "A's late reply surfaced after B's confirmation");
+    await_translation_started(revision_base+2);
+    {
+        const auto submitted=submitted_inputs();
+        require(submitted.back().identity.source_revision==2 &&
+            submitted.back().source_text==correction_b,
+            "The second confirmation lost its revision or normalized text");
+    }
+    release_translation();
+    pump_until([&]{a.service_ocr(); const auto state=a.translation->region_state();
+        return state.phase==TranslationPhase::terminal && state.status==TranslationStatus::success &&
+            state.identity.source_revision==2; });
+    require(control_text(a.turkish_text)==L"Kap\u0131 kilitli. Anahtar\u0131 getir.",
+        "B's Turkish never appeared after A's late reply was discarded");
+    // Re-confirming the SAME normalized text keeps revision 2: the
+    // equivalence path serves it without a new provider request.
+    const auto revision_hits=a.translation->equivalence_hits();
+    edit_review(L"  The gate is locked. Bring the key.  ");
+    click_button(a.confirm_action,confirm_action_id);
+    {
+        // The re-confirmation is an equivalence submission: no provider call
+        // starts, so the kept revision is read from the synchronous view.
+        const auto pending=a.translation->region_state();
+        require(pending.phase==TranslationPhase::pending && pending.text_utf8.empty() &&
+            pending.identity.source_revision==2,
+            "Re-confirming the same normalized text advanced the revision");
+        require(translation_calls()==revision_base+2,
+            "Re-confirming the same normalized text started a provider request");
+    }
+    pump_until([&]{a.service_ocr(); const auto state=a.translation->region_state();
+        return state.phase==TranslationPhase::terminal && state.status==TranslationStatus::success &&
+            state.identity.source_revision==2 && state.from_cache; });
+    require(a.translation->equivalence_hits()==revision_hits+1,
+        "Same-text re-confirmation was not served by the equivalence path");
+    require(control_text(a.turkish_text)==L"Kap\u0131 kilitli. Anahtar\u0131 getir.",
+        "Same-text re-confirmation lost the corrected Turkish display");
+
+    // Raw -> correction -> raw again on one observation: the second raw
+    // confirmation is a NEW revision (never a reset to 0), and the earlier
+    // revision's late reply cannot display.
+    const std::string variant_raw="Harbour bells ring across the water.";
+    const std::string variant_correction="Harbour bells ring across the dark water.";
+    const std::string variant_raw_turkish="Sular\xC4\xB1n \xC3\xB6tesinde liman \xC3\xA7" "anlar\xC4\xB1 \xC3\xA7" "alar.";
+    const std::string variant_correction_turkish="Karanl\xC4\xB1k sular\xC4\xB1n \xC3\xB6tesinde liman \xC3\xA7" "anlar\xC4\xB1.";
+    const std::string variant_raw_again_turkish="Liman \xC3\xA7" "anlar\xC4\xB1 yeniden \xC3\xA7" "al\xC4\xB1yor.";
+    observe(8800,variant_raw);
+    require(control_text(a.turkish_text).empty() &&
+        a.translation->region_state().phase==TranslationPhase::cleared,
+        "A manual source change kept the previous correction's Turkish on screen");
+    const auto variant_base=translation_calls();
+    const auto variant_discards=a.translation->discarded_completions();
+    script_translation(variant_raw_turkish);
+    click_button(a.confirm_action,confirm_action_id);
+    await_translation_started(variant_base+1);
+    release_translation();
+    pump_until([&]{a.service_ocr(); const auto state=a.translation->region_state();
+        return state.phase==TranslationPhase::terminal && state.status==TranslationStatus::success &&
+            state.identity.source_revision==0; });
+    require(control_text(a.turkish_text)==L"Sular\u0131n \u00f6tesinde liman \u00e7anlar\u0131 \u00e7alar.",
+        "The raw confirmation's Turkish missing");
+    script_translation(variant_correction_turkish);
+    edit_review(L"Harbour bells ring across the dark water.");
+    click_button(a.confirm_action,confirm_action_id);
+    await_translation_started(variant_base+2);
+    {
+        const auto submitted=submitted_inputs();
+        require(submitted.back().identity.source_revision==1 &&
+            submitted.back().source_text==variant_correction,
+            "The variant correction did not advance to revision 1");
+    }
+    // Return the review area to the raw observation without polling the
+    // translation mailbox, then confirm the raw text again.
+    a.sync_ocr_text();
+    require(control_text(a.source_text[0])==L"Harbour bells ring across the water.",
+        "The review area did not return to the raw observation");
+    script_translation(variant_raw_again_turkish);
+    click_button(a.confirm_action,confirm_action_id);
+    {
+        // The pending view proves the second raw text was admitted as a NEW
+        // revision 2 (never a reset to 0); its provider call starts only after
+        // the earlier revision's held reply is discarded.
+        const auto pending=a.translation->region_state();
+        require(pending.phase==TranslationPhase::pending && pending.text_utf8.empty() &&
+            pending.identity.source_revision==2,
+            "Returning to the raw text did not advance to a new revision 2");
+    }
+    pump_until([&]{a.service_ocr(); return a.translation->discarded_completions()>variant_discards; });
+    require(a.translation->discarded_completions()==variant_discards+1,
+        "The earlier revision's late reply was not discarded exactly once");
+    require(control_text(a.turkish_text).empty(),
+        "The earlier revision's late reply reached the screen");
+    await_translation_started(variant_base+3);
+    {
+        const auto submitted=submitted_inputs();
+        require(submitted.back().identity.source_revision==2 &&
+            submitted.back().source_text==variant_raw,
+            "The second raw confirmation lost its revision or normalized text");
+    }
+    release_translation();
+    pump_until([&]{a.service_ocr(); const auto state=a.translation->region_state();
+        return state.phase==TranslationPhase::terminal && state.status==TranslationStatus::success &&
+            state.identity.source_revision==2; });
+    require(control_text(a.turkish_text)==L"Liman \u00e7anlar\u0131 yeniden \u00e7al\u0131yor.",
+        "The second raw confirmation's Turkish never appeared");
+
+    // A rejected confirmation never reports the source as confirmed, starts
+    // no request, leaves the revision ledger intact and surfaces the typed
+    // failure through the existing status copy.
+    const std::wstring oversize(9000,L'a');
+    const auto reject_calls=translation_calls();
+    const auto reject_history=a.translation->confirmed_history_size();
+    const auto reject_hits=a.translation->equivalence_hits();
+    edit_review(oversize);
+    click_button(a.confirm_action,confirm_action_id);
+    require(a.message==L"Onaylanamad\u0131: \u00e7evrilemez veya eski metin. OCR \u00e7al\u0131\u015fmaya devam eder.",
+        "A rejected confirmation reported the source as confirmed");
+    require(a.translation_status()==L"Onaylanan metin \u00e7evrilemez: ge\u00e7ersiz girdi. OCR \u00e7al\u0131\u015fmaya devam eder.",
+        "The typed rejection copy did not surface");
+    require(control_text(a.turkish_text).empty(),"A rejected confirmation displayed Turkish");
+    require(translation_calls()==reject_calls,"A rejected confirmation started a provider request");
+    require(a.translation->confirmed_history_size()==reject_history,
+        "A rejected confirmation changed the confirmed history");
+    require(IsWindowEnabled(a.confirm_action),"A rejected confirmation disabled the review flow");
+    // The ledger survived the rejection: re-confirming the raw text keeps
+    // revision 2 and the retained result serves it without a new request.
+    a.sync_ocr_text();
+    require(control_text(a.source_text[0])==L"Harbour bells ring across the water.",
+        "The review area did not return to the raw text after a rejection");
+    click_button(a.confirm_action,confirm_action_id);
+    require(a.message==L"Metin onayland\u0131; \u00e7eviri bekleniyor",
+        "The post-rejection recovery confirmation was not accepted");
+    {
+        // The recovery keeps revision 2 (the rejected attempt never touched
+        // the ledger); the equivalence path serves it without a provider call.
+        const auto pending=a.translation->region_state();
+        require(pending.phase==TranslationPhase::pending && pending.text_utf8.empty() &&
+            pending.identity.source_revision==2,
+            "A rejected confirmation disturbed the revision ledger");
+        require(translation_calls()==reject_calls,
+            "The recovery confirmation started a provider request");
+    }
+    pump_until([&]{a.service_ocr(); const auto state=a.translation->region_state();
+        return state.phase==TranslationPhase::terminal && state.status==TranslationStatus::success &&
+            state.from_cache; });
+    require(a.translation->equivalence_hits()==reject_hits+1,
+        "The recovery confirmation was not served by the equivalence path");
+    require(control_text(a.turkish_text)==L"Liman \u00e7anlar\u0131 yeniden \u00e7al\u0131yor.",
+        "The recovery confirmation lost the retained Turkish");
+
+    // Manual-mode source change: the display follows the source text. A new
+    // observation with DIFFERENT text clears the old Turkish instantly before
+    // any reply, a pending old reply is invalidated, and an IDENTICAL source
+    // leaves the display untouched with no provider request.
+    const std::string manual_first="A lantern swings above the quiet deck.";
+    const std::string manual_second="Wolves howl beyond the frozen river.";
+    const std::string manual_third="Stars fade over the sleeping bay.";
+    const std::string manual_first_turkish="Sessiz g\xC3\xBCvertede bir fener sallan\xC4\xB1r.";
+    const std::string manual_third_turkish="Uyuyan k\xC3\xB6rfezin \xC3\xBCst\xC3\xBCnde y\xC4\xB1ld\xC4\xB1zlar s\xC3\xB6ner.";
+    const auto manual_calls=translation_calls();
+    const auto manual_history=a.translation->confirmed_history_size();
+    observe(8900,manual_first);
+    require(control_text(a.turkish_text).empty(),
+        "A manual-mode source change kept the stale Turkish on screen");
+    {
+        const auto state=a.translation->region_state();
+        require(state.phase==TranslationPhase::cleared && !state.work_pending,
+            "A manual-mode source change did not clear the translation view");
+    }
+    require(translation_calls()==manual_calls,
+        "A manual-mode source change started a provider request");
+    require(a.translation->confirmed_history_size()==manual_history,
+        "A manual-mode clear dropped the confirmed history");
+    // A pending reply for the old source: the user confirms the new source,
+    // its reply stays gated, and ANOTHER different observation must cancel it
+    // so the late old reply never restores anything.
+    const auto pending_calls=translation_calls();
+    const auto pending_discards=a.translation->discarded_completions();
+    script_translation(manual_first_turkish);
+    click_button(a.confirm_action,confirm_action_id);
+    await_translation_started(pending_calls+1);
+    {
+        const auto submitted=submitted_inputs();
+        require(submitted.back().source_text==manual_first,
+            "The manual confirmation lost the observed source text");
+    }
+    observe(9000,manual_second);
+    pump_until([&]{a.service_ocr(); return a.translation->discarded_completions()>pending_discards; });
+    require(a.translation->discarded_completions()==pending_discards+1,
+        "The pending old-source completion was not discarded exactly once");
+    require(control_text(a.turkish_text).empty(),
+        "A late reply for the old manual source reached the screen");
+    require(translation_calls()==pending_calls+1,
+        "The newer manual source started a provider request");
+    // An IDENTICAL observation does nothing in manual mode: the confirmed
+    // source's display stays intact and no provider request runs.
+    observe(9100,manual_third);
+    const auto identical_calls=translation_calls();
+    const auto identical_discards=a.translation->discarded_completions();
+    script_translation(manual_third_turkish);
+    click_button(a.confirm_action,confirm_action_id);
+    await_translation_started(identical_calls+1);
+    release_translation();
+    pump_until([&]{a.service_ocr(); const auto state=a.translation->region_state();
+        return state.phase==TranslationPhase::terminal && state.status==TranslationStatus::success; });
+    const auto identical_display=control_text(a.turkish_text);
+    require(identical_display==L"Uyuyan k\u00f6rfezin \u00fcst\u00fcnde y\u0131ld\u0131zlar s\u00f6ner.",
+        "The identical-source setup confirmation lost its Turkish");
+    observe(9200,manual_third);
+    require(control_text(a.turkish_text)==identical_display,
+        "An identical manual source cleared or flickered the display");
+    {
+        const auto state=a.translation->region_state();
+        require(state.phase==TranslationPhase::terminal && state.status==TranslationStatus::success &&
+            !state.work_pending,"An identical manual source disturbed the translation view");
+    }
+    require(translation_calls()==identical_calls+1,
+        "An identical manual source started a provider request");
+    require(a.translation->discarded_completions()==identical_discards,
+        "An identical manual source discarded pending work");
+
     // (h) Orderly close: request_shutdown, keep processing messages while the
     // worker owns its held cleanup, then await shutdown_complete before destroy.
     { std::lock_guard lock(translation_state->mutex); translation_state->hold_cleanup=true; }
@@ -1825,9 +2201,12 @@ void translation_ui_test(App& a) {
     a.translation.reset(); a.ocr.reset(); a.translation_simulated=false;
     // Restore the legacy internal multi-region contract harness, not a user flow.
     a.single_selection=false; a.mode=Mode::content; a.config={};
-    std::cout<<"Generated fake-provider translation UI test passed; confirm=3 automatic_admissions=7 ineligible_clears=4 "
-        "floor_boundary_12bytes=1 late_discard=1 quota_error=1 no_frame_expiry=1 reselect_history_reset=1 scene_reset=1 "
-        "equivalence=1 orderly_close=1; synthetic replies only, no capture, engine, network or PS5 evidence"<<std::endl;
+    std::cout<<"Generated fake-provider translation UI test passed; confirm=12 rejected_confirm=1 "
+        "automatic_admissions=7 ineligible_clears=4 floor_boundary_12bytes=1 late_discard=1 "
+        "revision_separation=2 revision_late_discard=2 manual_source_clear=3 manual_pending_discard=1 "
+        "manual_identical_noop=1 manual_equivalence=2 quota_error=1 no_frame_expiry=1 "
+        "reselect_history_reset=1 scene_reset=1 equivalence=3 orderly_close=1; "
+        "synthetic replies only, no capture, engine, network or PS5 evidence"<<std::endl;
 }
 void engine_demo_test(App& a) {
     require(a.ocr!=nullptr,"Generated engine UI test requires both explicit OCR paths");
