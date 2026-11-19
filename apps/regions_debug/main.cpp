@@ -44,22 +44,74 @@ constexpr int min_text_points = 12, max_text_points = 32, text_point_step = 2;
 constexpr int source_text_id_base = 9001;
 using namespace companion;
 struct Rect { double x, y, w, h; };
-struct TranslationLayout {
-    RECT english, turkish, smaller_button, larger_button;
+constexpr COLORREF ui_background=RGB(15,20,30), ui_surface=RGB(23,31,45),
+    ui_editor=RGB(19,26,38), ui_border=RGB(54,67,86), ui_text=RGB(241,245,249),
+    ui_muted=RGB(167,183,202), ui_accent=RGB(126,230,190);
+struct ViewerLayout {
+    RECT english, turkish, primary, confirm, automatic, smaller_button, larger_button;
     LONG top;
 };
-TranslationLayout translation_layout(const RECT& client) {
-    constexpr LONG margin = 12, gap = 12, button_width = 76;
-    const auto panel_width = (client.right - 2 * margin - gap) / 2;
-    const auto top = client.bottom - std::clamp(client.bottom / 3, 190L, 360L) - margin;
+ViewerLayout viewer_layout(const RECT& client, bool translated) {
+    constexpr LONG margin=24, gap=16;
+    const LONG right=client.right-margin;
+    const LONG split=translated ? (client.right-gap)/2 : right;
+    const LONG top=client.bottom-std::clamp(client.bottom/3,192L,360L)-margin;
     return {
-        {margin, top + 74, margin + panel_width, client.bottom - margin},
-        {margin + panel_width + gap, top + 74, client.right - margin, client.bottom - margin},
-        {client.right - margin - 2 * button_width - 4, top, client.right - margin - button_width - 4, top + 26},
-        {client.right - margin - button_width, top, client.right - margin, top + 26},
+        {margin+12,top+64,split-12,client.bottom-margin-12},
+        {split+gap+12,top+64,right-12,client.bottom-margin-12},
+        {right-160,87,right,123},
+        {split-158,top+10,split-12,top+40},
+        {right-354,87,right-170,123},
+        {right-111,top+10,right-65,top+40},
+        {right-59,top+10,right-12,top+40},
         top
     };
 }
+void solid(HDC dc, const RECT& rect, COLORREF color) {
+    SetDCBrushColor(dc,color);
+    FillRect(dc,&rect,static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+}
+void rounded(HDC dc, const RECT& rect, COLORREF fill, COLORREF border, int radius=14) {
+    const auto old_brush=SelectObject(dc,GetStockObject(DC_BRUSH));
+    const auto old_pen=SelectObject(dc,GetStockObject(DC_PEN));
+    SetDCBrushColor(dc,fill);
+    SetDCPenColor(dc,border);
+    RoundRect(dc,rect.left,rect.top,rect.right,rect.bottom,radius,radius);
+    SelectObject(dc,old_pen);
+    SelectObject(dc,old_brush);
+}
+HFONT viewer_font(int height, int weight) {
+    return CreateFontW(-height,0,0,0,weight,FALSE,FALSE,FALSE,DEFAULT_CHARSET,
+        OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI");
+}
+struct PaintBuffer {
+    HDC dc=nullptr;
+    HBITMAP bitmap=nullptr;
+    HGDIOBJ previous=nullptr;
+    int width=0, height=0;
+    PaintBuffer() = default;
+    PaintBuffer(const PaintBuffer&) = delete;
+    PaintBuffer& operator=(const PaintBuffer&) = delete;
+    ~PaintBuffer() { reset(); }
+    void reset() {
+        if (previous) SelectObject(dc,previous);
+        if (bitmap) DeleteObject(bitmap);
+        if (dc) DeleteDC(dc);
+        dc=nullptr; bitmap=nullptr; previous=nullptr;
+    }
+    HDC for_size(HDC target, int w, int h) {
+        if (dc && w==width && h==height) return dc;
+        reset();
+        if (w<=0 || h<=0) return target;
+        dc=CreateCompatibleDC(target);
+        bitmap=CreateCompatibleBitmap(target,w,h);
+        if (!dc || !bitmap) { reset(); return target; }
+        previous=SelectObject(dc,bitmap);
+        if (!previous) { reset(); return target; }
+        width=w; height=h;
+        return dc;
+    }
+};
 enum class Mode { content, regions, running };
 struct Thumbnail { std::uint64_t sequence=0; int width=0, height=0; std::vector<std::byte> pixels; };
 // Identity bridge for translation submissions: the translation identity copies
@@ -158,12 +210,16 @@ struct App {
     // thread exactly like the OCR controls; the scheduler's single worker owns
     // the provider and all blocking work, and poll() is the only completion
     // path. The Turkish display refreshes from translation->region_state()
-    // after every admission and every completion, including identical text
-    // (35f63a0: an accepted submission clears the old Turkish instantly).
+    // after every admission and every completion, including cache refreshes.
     std::unique_ptr<TranslationScheduler> translation;
     std::unique_ptr<ViewerTiming> viewer_timing;
     HWND turkish_text=nullptr, confirm_action=nullptr, automatic_toggle=nullptr;
     HWND smaller_text=nullptr, larger_text=nullptr;
+    HFONT ui_label=nullptr, ui_heading=nullptr, ui_title=nullptr;
+    HBRUSH ui_edit_brush=nullptr;
+    PaintBuffer paint_buffer;
+    std::array<std::wstring,2> panel_status;
+    int presented_readiness=-1;
     // The two child editors borrow this font until they are destroyed or rebound.
     HFONT translation_font=nullptr;
     int translation_text_points=16;
@@ -255,13 +311,19 @@ struct App {
     Rect viewport() const {
         RECT client{}; GetClientRect(window,&client);
         const auto& frame=displayed(); if(!frame) return {0,0,0,0};
-        const double top=single_selection?178.0:208.0;
-        const double reserve=translation_panels_visible() ? client.bottom-translation_layout(client).top+12 :
-            single_selection?(mode==Mode::running?280.0:18.0):297.0;
-        const double w=std::max(1L,client.right-24), h=std::max(1.0,client.bottom-top-reserve);
+        const double top=single_selection?149.0:208.0;
+        const double bottom=single_selection?viewer_layout(client,translation!=nullptr).top-22:client.bottom-297;
+        const LONG margin=single_selection?36:12;
+        const double w=std::max(1L,client.right-2*margin), h=std::max(1.0,bottom-top);
         const auto& m=frame->metadata();
         const double scale=std::min(w/static_cast<double>(m.width),h/static_cast<double>(m.height));
-        return {12+(w-m.width*scale)/2,top+(h-m.height*scale)/2,m.width*scale,m.height*scale};
+        return {margin+(w-m.width*scale)/2,top+(h-m.height*scale)/2,m.width*scale,m.height*scale};
+    }
+    void invalidate_preview() {
+        RECT client{};
+        GetClientRect(window,&client);
+        const RECT bounds{24,137,client.right-24,viewer_layout(client,translation!=nullptr).top-10};
+        InvalidateRect(window,&bounds,FALSE);
     }
     Rect content_display() const {
         const auto v = viewport();
@@ -326,31 +388,58 @@ struct App {
         return !closing && !fatal_error && (!local_engine || local_readiness->load()==1) && displayed() && ((mode==Mode::content && config.content.width>0 && config.content.height>0)
             || (mode==Mode::regions && !config.regions.empty()));
     }
+    bool primary_enabled() const {
+        return single_selection && mode==Mode::running
+            ? displayed() && !closing && !fatal_error
+            : action_ready();
+    }
+    static void enable_control(HWND control, bool enabled) {
+        if ((IsWindowEnabled(control)!=FALSE)!=enabled) EnableWindow(control,enabled);
+    }
+    static void position_control(HWND parent, HWND control, RECT bounds, bool visible) {
+        if (!control) return;
+        const bool shown=(GetWindowLongPtrW(control,GWL_STYLE)&WS_VISIBLE)!=0;
+        if (!visible) {
+            if (shown) ShowWindow(control,SW_HIDE);
+            return;
+        }
+        RECT current{};
+        GetWindowRect(control,&current);
+        MapWindowPoints(nullptr,parent,reinterpret_cast<POINT*>(&current),2);
+        if (!EqualRect(&current,&bounds)) {
+            SetWindowPos(control,nullptr,bounds.left,bounds.top,bounds.right-bounds.left,bounds.bottom-bounds.top,
+                SWP_NOACTIVATE|SWP_NOZORDER);
+        }
+        if (!shown) ShowWindow(control,SW_SHOWNA);
+    }
     void sync_action() {
         if (!diagnostic_started || mode!=diagnostic_mode || config.regions.size()!=diagnostic_regions) {
             std::cout << "phase=" << (mode==Mode::content?"content":mode==Mode::regions?"regions":"running")
                 << " selected_regions=" << config.regions.size() << std::endl;
             diagnostic_started=true; diagnostic_mode=mode; diagnostic_regions=config.regions.size();
+            InvalidateRect(window,nullptr,FALSE);
         }
         if (!primary_action) return;
-        SetWindowTextW(primary_action, single_selection ? (mode==Mode::running?L"OCR \u00e7al\u0131\u015f\u0131yor":L"OCR ba\u015flat") : mode==Mode::content ? L"Oyun alan\u0131n\u0131 onayla >" :
-            mode==Mode::regions ? L"Se\u00e7ilen b\u00f6lgelerle ba\u015flat >" : L"\u0130zleme \u00e7al\u0131\u015f\u0131yor");
-        EnableWindow(primary_action, action_ready());
-        // Review-then-confirm and the automatic opt-in exist only with a wired
-        // translation scheduler; keep both visible in Turkish.
-        if (confirm_action) {
-            ShowWindow(confirm_action, translation && single_selection ? SW_SHOW : SW_HIDE);
-            EnableWindow(confirm_action, translation_confirm_ready());
+        if (local_engine && presented_readiness!=local_readiness->load()) {
+            presented_readiness=local_readiness->load();
+            InvalidateRect(window,nullptr,FALSE);
         }
+        const auto primary_label=single_selection ? (mode==Mode::running?L"Alan\u0131 de\u011fi\u015ftir":L"Okumay\u0131 ba\u015flat") :
+            mode==Mode::content ? L"Oyun alan\u0131n\u0131 onayla >" : mode==Mode::regions ?
+            L"Se\u00e7ilen b\u00f6lgelerle ba\u015flat >" : L"\u0130zleme \u00e7al\u0131\u015f\u0131yor";
+        if (control_text(primary_action)!=primary_label) SetWindowTextW(primary_action,primary_label);
+        enable_control(primary_action,primary_enabled());
+        if (confirm_action) enable_control(confirm_action,translation_confirm_ready());
         if (automatic_toggle) {
-            SetWindowTextW(automatic_toggle, translation_automatic?L"Otomatik \u00e7eviri: A\u00c7IK":L"Otomatik \u00e7eviri: KAPALI");
-            ShowWindow(automatic_toggle, translation && single_selection ? SW_SHOW : SW_HIDE);
+            const auto auto_label=translation_automatic?L"Otomatik \u00e7eviri: A\u00c7IK":L"Otomatik \u00e7eviri: KAPALI";
+            if (control_text(automatic_toggle)!=auto_label) SetWindowTextW(automatic_toggle,auto_label);
         }
         layout_text();
+        sync_panel_status();
     }
     void primary() {
-        if (!action_ready()) return;
-        key(VK_RETURN);
+        if (!primary_enabled()) return;
+        key(single_selection && mode==Mode::running ? 'R' : VK_RETURN);
         SetFocus(window);
     }
     // Sample directly from source rows; preview memory never scales with full ROI area.
@@ -498,7 +587,7 @@ struct App {
         sync_action();
         InvalidateRect(window,nullptr,FALSE);
     }
-    FramePtr demo_frame(std::size_t width=960,std::size_t height=600,std::uint64_t session=1) {
+    FramePtr demo_frame(std::size_t width=960,std::size_t height=600,std::uint64_t session=1,bool cycle_lines=true) {
         std::vector<std::byte> pixels(width*height*4);
         for(std::size_t y=0;y<height;++y) for(std::size_t x=0;x<width;++x) {
             unsigned b=12,g=12,r=12;
@@ -527,7 +616,7 @@ struct App {
         RECT subtitle{80,static_cast<LONG>(height)-180,static_cast<LONG>(width)-80,static_cast<LONG>(height)-80};
         FillRect(dc,&subtitle,static_cast<HBRUSH>(GetStockObject(WHITE_BRUSH)));
         SetBkColor(dc,RGB(255,255,255)); SetTextColor(dc,RGB(0,0,0));
-        const wchar_t* line=(sequence/150)%2?L"The gate is open.":L"Welcome to the adventure.";
+        const wchar_t* line=cycle_lines && (sequence/150)%2?L"The gate is open.":L"Welcome to the adventure.";
         TextOutW(dc,100,static_cast<int>(height)-165,line,lstrlenW(line));
         constexpr std::wstring_view second_line=L"Find the hidden key.";
         TextOutW(dc,100,static_cast<int>(height)-122,second_line.data(),static_cast<int>(second_line.size()));
@@ -546,9 +635,11 @@ struct App {
         if(frozen && !single_selection) return;
         preview=std::move(frame);
         if(single_selection && mode!=Mode::running) {
+            const bool layout_changed=changed || observations==1 || mode!=Mode::regions;
             config.content={0,0,1,1}; mode=Mode::regions;
             if(config.regions.empty()) message=L"Okunacak alan\u0131 g\u00f6r\u00fcnt\u00fc \u00fczerinde \u00e7izin";
-            sync_action(); return;
+            if (layout_changed) sync_action();
+            return;
         }
         if(mode!=Mode::running) { frozen=preview; message=changed?L"Kaynak de\u011fi\u015fti; oyun alan\u0131n\u0131 yeniden \u00e7izin":L"Fareyle oyun g\u00f6r\u00fcnt\u00fcs\u00fcn\u00fc \u00e7evreleyen bir dikd\u00f6rtgen \u00e7izin"; sync_action(); return; }
         const auto before=std::chrono::steady_clock::now();
@@ -572,13 +663,15 @@ struct App {
     }
     void tick() {
         if (closing || fatal_error) return;
-        if(demo) accept(demo_frame());
+        bool preview_updated=false;
+        if(demo) { accept(demo_frame(960,600,1,false)); preview_updated=true; }
         else if(source) {
-            if(auto frame=source->take_latest()) accept(std::move(frame));
+            if(auto frame=source->take_latest()) { accept(std::move(frame)); preview_updated=true; }
             if(source->state()!=SourceState::running) { pipeline.reset(); clear_outputs(); frozen.reset(); preview.reset(); config={}; mode=Mode::content; const auto error = source->error_info(); message=L"G\u00f6r\u00fcnt\u00fc alma durdu: kategori="+std::to_wstring(static_cast<int>(error.category))+L" kod="+std::to_wstring(error.native_code)+L" a\u015fama="+std::to_wstring(error.native_stage); sync_action(); KillTimer(window,1); }
         }
-        if(local_engine) sync_action();
-        InvalidateRect(window,nullptr,FALSE);
+        if (local_engine && presented_readiness!=local_readiness->load()) sync_action();
+        if (!single_selection) InvalidateRect(window,nullptr,FALSE);
+        else if (preview_updated) invalidate_preview();
     }
     static std::wstring wide_text(const std::string& text) {
         if(text.empty()) return {};
@@ -902,10 +995,9 @@ struct App {
         translation_bound_ocr_text.clear();
         sync_translation_text();
     }
-    // The Turkish area always re-reads region_state(): the pending view clears
-    // instantly after every admission, completions restore identical text even
-    // when text_changed is false, and past display_expires_at the view reports
-    // expired without fabricating text.
+    // Read the scheduler view after each admission and completion. An empty
+    // pending view clears replaced text, while an equivalent automatic refresh
+    // keeps the current text unchanged through completion.
     void sync_translation_text() {
         if(!turkish_text) return;
         std::wstring value;
@@ -946,35 +1038,48 @@ struct App {
     void layout_text() {
         RECT client{}; GetClientRect(window,&client);
         if (client.right < 36 || client.bottom < 200 || IsIconic(window)) return;
+        const bool has_translation=single_selection && translation;
         const bool translated = translation_panels_visible();
-        const auto layout = translation_layout(client);
-        auto move = [](HWND control, const RECT& bounds) {
-            MoveWindow(control,bounds.left,bounds.top,bounds.right-bounds.left,bounds.bottom-bounds.top,TRUE);
-        };
+        const auto layout = viewer_layout(client,has_translation);
+        if (single_selection) {
+            position_control(window,primary_action,layout.primary,true);
+            position_control(window,automatic_toggle,layout.automatic,has_translation);
+            position_control(window,confirm_action,layout.confirm,translated);
+        } else {
+            position_control(window,primary_action,{12,132,std::min(342L,client.right-12),162},true);
+            position_control(window,automatic_toggle,{},false);
+            position_control(window,confirm_action,{},false);
+        }
         const int slot=std::max(1L,(client.right-24)/3);
-        if (translation && single_selection) {
-            const int first_width = std::min(330,slot-6);
-            const int confirm_width = std::min(190,slot-6);
-            MoveWindow(primary_action,12,132,first_width,30,TRUE);
-            MoveWindow(confirm_action,18+first_width,132,confirm_width,30,TRUE);
-            MoveWindow(automatic_toggle,24+first_width+confirm_width,132,std::min(250,slot),30,TRUE);
+        for(std::size_t i=0;i<source_text.size();++i) {
+            const LONG x=12+static_cast<LONG>(i)*slot;
+            const RECT legacy{x,client.bottom-85,x+std::max(1,slot-12),client.bottom-12};
+            position_control(window,source_text[i],single_selection?layout.english:legacy,
+                !single_selection || (mode==Mode::running && i==0 && !closing && !fatal_error));
         }
-        for(std::size_t i=0;i<source_text.size();++i) if(source_text[i]) {
-            const bool visible=!single_selection || (mode==Mode::running && i==0);
-            ShowWindow(source_text[i],visible?SW_SHOW:SW_HIDE);
-            if (translated && i==0) move(source_text[i],layout.english);
-            else MoveWindow(source_text[i],single_selection?12:12+static_cast<int>(i)*slot,client.bottom-85,
-                std::max(1L,single_selection?client.right-24:static_cast<LONG>(slot-12)),73,TRUE);
+        position_control(window,turkish_text,layout.turkish,translated);
+        position_control(window,smaller_text,layout.smaller_button,translated);
+        position_control(window,larger_text,layout.larger_button,translated);
+        if (translated && !translation_font) set_translation_font(translation_text_points);
+    }
+    void sync_panel_status() {
+        if (!single_selection) return;
+        std::array<std::wstring,2> next;
+        next[0]=L"Alan se\u00e7ildi\u011finde kaynak metin burada g\u00f6r\u00fcnecek.";
+        if (mode==Mode::running && ocr && !config.regions.empty() && !closing && !fatal_error) {
+            const auto state=ocr->region_state(0);
+            if (GetWindowTextLengthW(source_text[0])>0)
+                next[0]=translation ? L"Metni d\u00fczenleyebilir ve \u00e7evirebilirsin." : L"Kaynak metin haz\u0131r.";
+            else if (state.status && *state.status!=OcrStatus::success) next[0]=ocr_status(0);
+            else next[0]=L"Se\u00e7ili alanda metin bekleniyor.";
         }
-        if (!turkish_text) return;
-        for (const auto control : {turkish_text,smaller_text,larger_text})
-            if (control) ShowWindow(control,translated ? SW_SHOW : SW_HIDE);
-        if (translated) {
-            if (!translation_font) set_translation_font(translation_text_points);
-            move(turkish_text,layout.turkish);
-            move(smaller_text,layout.smaller_button);
-            move(larger_text,layout.larger_button);
-        }
+        if (translation) next[1]=mode==Mode::running ? translation_status() : L"\u00c7eviri burada g\u00f6r\u00fcnecek.";
+        if (next==panel_status) return;
+        panel_status=std::move(next);
+        RECT client{};
+        GetClientRect(window,&client);
+        client.top=viewer_layout(client,translation!=nullptr).top;
+        InvalidateRect(window,&client,FALSE);
     }
     void begin_close() {
         if(closing) return;
@@ -1017,9 +1122,10 @@ struct App {
                     translation_now(),static_cast<int>(result.status),detail);
             }
             sync_translation_text();
-            if(confirm_action) EnableWindow(confirm_action,translation_confirm_ready());
+            if(confirm_action) enable_control(confirm_action,translation_confirm_ready());
         }
-        if(ocr || translation) InvalidateRect(window,nullptr,FALSE);
+        if (single_selection) sync_panel_status();
+        else if(ocr || translation) InvalidateRect(window,nullptr,FALSE);
     }
     static void bitmap(HDC dc,Rect r,const void* pixels,int width,int height) {
         BITMAPINFO info{}; info.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);info.bmiHeader.biWidth=width;info.bmiHeader.biHeight=-height;info.bmiHeader.biPlanes=1;info.bmiHeader.biBitCount=32;info.bmiHeader.biCompression=BI_RGB;
@@ -1029,21 +1135,103 @@ struct App {
         HPEN pen=CreatePen(PS_SOLID,2,color); const auto old=SelectObject(dc,pen); const auto brush=SelectObject(dc,GetStockObject(HOLLOW_BRUSH));
         Rectangle(dc,static_cast<int>(r.x),static_cast<int>(r.y),static_cast<int>(r.x+r.w),static_cast<int>(r.y+r.h)); SelectObject(dc,brush);SelectObject(dc,old);DeleteObject(pen);
     }
+    void draw_preview(HDC dc) {
+        if (!displayed()) return;
+        const auto& frame=*displayed();
+        const auto& m=frame.metadata();
+        const auto v=viewport();
+        if (m.stride==m.width*4) {
+            bitmap(dc,v,frame.pixels().data(),static_cast<int>(m.width),static_cast<int>(m.height));
+        } else {
+            std::vector<std::byte> packed(m.width*m.height*4);
+            for (std::size_t y=0;y<m.height;++y)
+                std::copy_n(frame.pixels().data()+y*m.stride,m.width*4,packed.data()+y*m.width*4);
+            bitmap(dc,v,packed.data(),static_cast<int>(m.width),static_cast<int>(m.height));
+        }
+        if (config.content.width>0) {
+            const auto c=content_display();
+            if (!single_selection) outline(dc,c,RGB(50,255,70));
+            for (const auto& n:config.regions) outline(dc,{c.x+n.x*c.w,c.y+n.y*c.h,n.width*c.w,n.height*c.h},
+                single_selection ? ui_accent : RGB(255,210,40));
+        }
+        if (dragging) outline(dc,{static_cast<double>(std::min(start.x,finish.x)),
+            static_cast<double>(std::min(start.y,finish.y)),static_cast<double>(std::abs(start.x-finish.x)),
+            static_cast<double>(std::abs(start.y-finish.y))},ui_text);
+    }
+    static void draw_label(HDC dc, RECT rect, const wchar_t* value, HFONT font, COLORREF color, UINT alignment=DT_LEFT) {
+        const auto previous=SelectObject(dc,font ? font : GetStockObject(DEFAULT_GUI_FONT));
+        SetTextColor(dc,color);
+        SetBkMode(dc,TRANSPARENT);
+        DrawTextW(dc,value,-1,&rect,alignment|DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS|DT_NOPREFIX);
+        SelectObject(dc,previous);
+    }
+    void paint_product(HDC dc, const RECT& client) {
+        const bool has_translation=translation!=nullptr;
+        const auto layout=viewer_layout(client,has_translation);
+        const LONG right=client.right-24;
+        solid(dc,client,ui_background);
+        solid(dc,{0,0,client.right,72},ui_surface);
+        solid(dc,{0,71,client.right,72},ui_border);
+        solid(dc,{24,20,28,52},ui_accent);
+        draw_label(dc,{40,12,right-150,60},L"Oyun \u00c7eviri Yard\u0131mc\u0131s\u0131",ui_title,ui_text);
+        draw_label(dc,{right-144,20,right,52},demo ? L"Demo" :
+            translation_simulated ? L"Chiaki \u00b7 Sim\u00fclasyon" : L"Chiaki \u00b7 Canl\u0131",
+            ui_label,ui_accent,DT_RIGHT);
+        draw_label(dc,{24,79,layout.automatic.left-12,105},L"Oyun \u00f6nizlemesi",ui_heading,ui_text);
+        const auto hint=fatal_error ? fatal_error : closing ? L"Kapat\u0131l\u0131yor\u2026" :
+            local_engine && presented_readiness==0 ? L"Okuma motoru haz\u0131rlan\u0131yor\u2026" :
+            local_engine && presented_readiness==2 ? L"Okuma motoru ba\u015flat\u0131lamad\u0131." :
+            !displayed() && mode==Mode::content ? L"G\u00f6r\u00fcnt\u00fc kesildi." :
+            !displayed() ? L"G\u00f6r\u00fcnt\u00fc bekleniyor\u2026" :
+            mode==Mode::running ? L"Se\u00e7ili b\u00f6lge izleniyor." :
+            !config.regions.empty() ? L"Alan haz\u0131r. Okumay\u0131 ba\u015flat." :
+            L"Okunacak yaz\u0131lar\u0131n \u00e7evresine bir alan \u00e7iz.";
+        draw_label(dc,{24,105,(has_translation?layout.automatic.left:layout.primary.left)-12,130},hint,ui_label,ui_muted);
+        const RECT preview_card{24,137,right,layout.top-10};
+        if (RectVisible(dc,&preview_card)) {
+            rounded(dc,preview_card,ui_editor,ui_border);
+            draw_preview(dc);
+        }
+        const auto panel=[&](RECT body, LONG title_right, const wchar_t* label, const std::wstring& status) {
+            rounded(dc,{body.left-12,layout.top,body.right+12,client.bottom-24},ui_surface,ui_border);
+            draw_label(dc,{body.left,layout.top+9,title_right,layout.top+40},label,ui_heading,ui_text);
+            draw_label(dc,{body.left,layout.top+40,body.right,layout.top+63},status.c_str(),ui_label,ui_muted);
+            solid(dc,body,ui_editor);
+        };
+        panel(layout.english,has_translation && mode==Mode::running ? layout.confirm.left-8 : layout.english.right,
+            L"\u0130ngilizce kaynak",panel_status[0]);
+        if (has_translation) panel(layout.turkish,layout.smaller_button.left-8,L"T\u00fcrk\u00e7e",panel_status[1]);
+    }
+    void paint_button(const DRAWITEMSTRUCT& item) {
+        const bool disabled=(item.itemState&ODS_DISABLED)!=0, pressed=(item.itemState&ODS_SELECTED)!=0;
+        const bool prominent=item.hwndItem==primary_action && mode!=Mode::running;
+        const bool active_toggle=item.hwndItem==automatic_toggle && translation_automatic;
+        const COLORREF background=disabled ? ui_surface :
+            prominent ? (pressed ? RGB(90,203,160) : ui_accent) :
+            pressed ? RGB(53,70,93) : RGB(38,50,69);
+        const auto id=item.CtlID;
+        solid(item.hDC,item.rcItem,id==confirm_action_id || id==smaller_text_id || id==larger_text_id ? ui_surface : ui_background);
+        rounded(item.hDC,item.rcItem,background,
+            !disabled && (prominent || active_toggle || (item.itemState&ODS_FOCUS)) ? ui_accent : ui_border,9);
+        const auto label=control_text(item.hwndItem);
+        draw_label(item.hDC,item.rcItem,label.c_str(),ui_label,disabled ? ui_muted : prominent ? ui_background : ui_text,DT_CENTER);
+    }
     void paint() {
         PAINTSTRUCT ps{}; HDC dc=BeginPaint(window,&ps);
         struct PaintEnd { HWND window; PAINTSTRUCT* paint; ~PaintEnd() { EndPaint(window,paint); } } paint_end{window,&ps};
-        RECT client{};GetClientRect(window,&client); FillRect(dc,&client,static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH))); SetTextColor(dc,RGB(240,240,240));SetBkMode(dc,TRANSPARENT);
+        RECT client{};GetClientRect(window,&client);
+        if (single_selection) {
+            const auto back=paint_buffer.for_size(dc,client.right,client.bottom);
+            const int saved=SaveDC(back);
+            if (saved) IntersectClipRect(back,ps.rcPaint.left,ps.rcPaint.top,ps.rcPaint.right,ps.rcPaint.bottom);
+            paint_product(back,client);
+            if (saved) RestoreDC(back,saved);
+            if (back!=dc) BitBlt(dc,ps.rcPaint.left,ps.rcPaint.top,ps.rcPaint.right-ps.rcPaint.left,
+                ps.rcPaint.bottom-ps.rcPaint.top,back,ps.rcPaint.left,ps.rcPaint.top,SRCCOPY);
+            return;
+        }
+        FillRect(dc,&client,static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH))); SetTextColor(dc,RGB(240,240,240));SetBkMode(dc,TRANSPARENT);
         auto text=[&](int x,int y,const std::wstring& s,int height=20){ RECT bounds{x,y,client.right-12,y+height}; DrawTextW(dc,s.c_str(),static_cast<int>(s.size()),&bounds,DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX); };
-        if(single_selection) {
-            text(12,8,local_engine?L"Yerel OCR - tek alan":L"Tesseract OCR - tek alan",26);
-            text(400,8,translation_banner(),26);
-            text(12,38,mode==Mode::running?L"Se\u00e7ti\u011finiz alan okunuyor. Yeni alan i\u00e7in R tu\u015funa bas\u0131n.":
-                L"1. Okunacak alan\u0131 fareyle \u00e7izin.  2. OCR ba\u015flat d\u00fc\u011fmesine t\u0131klay\u0131n.",24);
-            text(12,68,local_engine && local_readiness->load()==0?L"Yerel OCR haz\u0131rlan\u0131yor; birka\u00e7 saniye bekleyin...":
-                local_engine && local_readiness->load()==2?L"Yerel OCR a\u00e7\u0131lamad\u0131; yap\u0131land\u0131rmay\u0131 kontrol edip pencereyi yeniden a\u00e7\u0131n.":message,24);
-            text(12,98,L"T\u00fcm yaz\u0131lar\u0131 se\u00e7imin i\u00e7inde b\u0131rak\u0131n. R: yeniden se\u00e7"+
-                std::wstring(translation?L" | S: sahne s\u0131n\u0131r\u0131":L"")+L" | Esc: kapat",24);
-        } else {
         text(12,8,demo?L"YAPAY DEMO - oyun g\u00f6r\u00fcnt\u00fcs\u00fc al\u0131nm\u0131yor":L"Oyun penceresi g\u00f6r\u00fcnt\u00fcs\u00fc - b\u00f6lge se\u00e7imi denemesi");
         const auto title=mode==Mode::content ? L"ADIM 1 / 3: Oyun alan\u0131n\u0131 se\u00e7in" :
             mode==Mode::regions ? L"ADIM 2 / 3: Altyaz\u0131 b\u00f6lgelerini se\u00e7in" : L"ADIM 3 / 3: B\u00f6lgeler izleniyor";
@@ -1063,34 +1251,11 @@ struct App {
         const auto profile_label=preparation_profile==OcrPreparationProfile::glyph_mask_v3 ? L"  Se\u00e7ili deneysel profil: glyph_mask_v3" :
             preparation_profile==OcrPreparationProfile::glyph_union_v2 ? L"  Se\u00e7ili deneysel profil: glyph_union_v2" : L"";
         text(12,186,L"G\u00f6r\u00fcnt\u00fc="+std::to_wstring(observations)+L"  Kararl\u0131 de\u011fi\u015fim="+std::to_wstring(events)+L"  Son i\u015flem (\u00b5s)="+std::to_wstring(static_cast<unsigned long long>(processing_us))+profile_label);
-        }
-        if(displayed()) {
-            const auto& m=displayed()->metadata(); const auto v=viewport();
-            // Frame rows may be padded; GDI expects tightly packed rows at this width.
-            if(m.stride==m.width*4) bitmap(dc,v,displayed()->pixels().data(),static_cast<int>(m.width),static_cast<int>(m.height));
-            else { std::vector<std::byte> packed(m.width*m.height*4); for(std::size_t y=0;y<m.height;++y) std::copy_n(displayed()->pixels().data()+y*m.stride,m.width*4,packed.data()+y*m.width*4); bitmap(dc,v,packed.data(),static_cast<int>(m.width),static_cast<int>(m.height)); }
-            if(config.content.width>0) { const auto c = content_display();if(!single_selection) outline(dc,c,RGB(50,255,70)); for(const auto& n:config.regions) outline(dc,{c.x+n.x*c.w,c.y+n.y*c.h,n.width*c.w,n.height*c.h},RGB(255,210,40)); }
-            if(dragging) outline(dc,{static_cast<double>(std::min(start.x,finish.x)),static_cast<double>(std::min(start.y,finish.y)),static_cast<double>(std::abs(start.x-finish.x)),static_cast<double>(std::abs(start.y-finish.y))},RGB(255,255,255));
-        }
-        if(single_selection && mode!=Mode::running) return;
-        if (translation_panels_visible()) {
-            const auto layout = translation_layout(client);
-            auto label = [&](LONG left, LONG right, LONG y, const std::wstring& value) {
-                RECT bounds{left,y,right,y+22};
-                DrawTextW(dc,value.c_str(),-1,&bounds,DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX);
-            };
-            label(layout.english.left,layout.english.right,layout.top+5,L"\u0130ngilizce kaynak");
-            label(layout.turkish.left,layout.smaller_button.left-8,layout.top+5,L"T\u00fcrk\u00e7e \u00e7eviri");
-            label(layout.english.left,layout.english.right,layout.top+29,ocr_status(0));
-            label(layout.english.left,layout.english.right,layout.top+50,presentation_status(0));
-            label(layout.turkish.left,layout.turkish.right,layout.top+29,translation_status());
-            label(layout.turkish.left,layout.turkish.right,layout.top+50,translation_provenance());
-            return;
-        }
-        const int slot=std::max(1L,(client.right-24)/(single_selection?1:3));
+        draw_preview(dc);
+        const int slot=std::max(1L,(client.right-24)/3);
         const int card=std::max(1,(slot-12)/2);
         const int status_width=std::max(1,slot-12);
-        for(std::size_t i=0;i<(single_selection?1:live_thumbnails.size());++i) {
+        for(std::size_t i=0;i<live_thumbnails.size();++i) {
             const int x=12+static_cast<int>(i)*slot;
             auto draw_card=[&](int left,const Thumbnail& t,const std::wstring& label) {
                 RECT label_bounds{left,client.bottom-275,left+card,client.bottom-252};
@@ -1122,49 +1287,73 @@ LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM w, LPARAM l) noexce
         if (app) {
             switch (message) {
             case WM_CREATE:
-                app->primary_action=CreateWindowW(L"BUTTON",L"Oyun alan\u0131n\u0131 onayla >",WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_DEFPUSHBUTTON,
+                app->ui_label=viewer_font(14,FW_SEMIBOLD);
+                app->ui_heading=viewer_font(18,FW_SEMIBOLD);
+                app->ui_title=viewer_font(25,FW_SEMIBOLD);
+                app->ui_edit_brush=CreateSolidBrush(ui_editor);
+                app->primary_action=CreateWindowW(L"BUTTON",L"Oyun alan\u0131n\u0131 onayla >",WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_OWNERDRAW,
                     12,132,330,30,window,reinterpret_cast<HMENU>(static_cast<INT_PTR>(primary_action_id)),GetModuleHandleW(nullptr),nullptr);
                 if (!app->primary_action) return -1;
                 app->original_action_procedure=reinterpret_cast<WNDPROC>(SetWindowLongPtrW(app->primary_action,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(action_procedure)));
                 for(std::size_t i=0;i<app->source_text.size();++i) {
                     // ES_WANTRETURN keeps the review editor multiline-capable when
                     // a wired translation scheduler makes it editable.
-                    app->source_text[i]=CreateWindowExW(WS_EX_CLIENTEDGE,L"EDIT",L"",WS_CHILD|WS_VISIBLE|WS_TABSTOP|WS_VSCROLL|
+                    app->source_text[i]=CreateWindowExW(0,L"EDIT",L"",WS_CHILD|WS_VISIBLE|WS_TABSTOP|WS_VSCROLL|
                         ES_MULTILINE|ES_READONLY|ES_AUTOVSCROLL|ES_WANTRETURN,0,0,1,1,window,
                         reinterpret_cast<HMENU>(static_cast<INT_PTR>(source_text_id_base+static_cast<int>(i))),
                         GetModuleHandleW(nullptr),nullptr);
                     if(!app->source_text[i]) return -1;
                     SendMessageW(app->source_text[i],EM_SETLIMITTEXT,128*1024,0);
+                    SendMessageW(app->source_text[i],EM_SETMARGINS,EC_LEFTMARGIN|EC_RIGHTMARGIN,MAKELPARAM(10,10));
+                    if (app->ui_label) SendMessageW(app->source_text[i],WM_SETFONT,reinterpret_cast<WPARAM>(app->ui_label),FALSE);
                     const auto original=SetWindowLongPtrW(app->source_text[i],GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(text_procedure));
                     SetWindowLongPtrW(app->source_text[i],GWLP_USERDATA,original);
                 }
                 // Translation chrome always exists so late-created schedulers in
                 // the generated fixtures find real controls; visibility follows
                 // the wired scheduler in sync_action/layout_text.
-                app->turkish_text=CreateWindowExW(WS_EX_CLIENTEDGE,L"EDIT",L"",WS_CHILD|WS_TABSTOP|WS_VSCROLL|
+                app->turkish_text=CreateWindowExW(0,L"EDIT",L"",WS_CHILD|WS_TABSTOP|WS_VSCROLL|
                     ES_MULTILINE|ES_READONLY|ES_AUTOVSCROLL,0,0,1,1,window,nullptr,GetModuleHandleW(nullptr),nullptr);
                 if(!app->turkish_text) return -1;
                 SendMessageW(app->turkish_text,EM_SETLIMITTEXT,128*1024,0);
+                SendMessageW(app->turkish_text,EM_SETMARGINS,EC_LEFTMARGIN|EC_RIGHTMARGIN,MAKELPARAM(10,10));
                 {
                     const auto turkish_original=SetWindowLongPtrW(app->turkish_text,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(text_procedure));
                     SetWindowLongPtrW(app->turkish_text,GWLP_USERDATA,turkish_original);
                 }
-                app->confirm_action=CreateWindowW(L"BUTTON",L"Metni onayla ve \u00e7evir >",WS_CHILD|WS_TABSTOP|BS_DEFPUSHBUTTON,
+                app->confirm_action=CreateWindowW(L"BUTTON",L"Metni \u00e7evir",WS_CHILD|WS_TABSTOP|BS_OWNERDRAW,
                     348,132,190,30,window,reinterpret_cast<HMENU>(static_cast<INT_PTR>(confirm_action_id)),GetModuleHandleW(nullptr),nullptr);
                 if(!app->confirm_action) return -1;
                 app->original_confirm_procedure=reinterpret_cast<WNDPROC>(SetWindowLongPtrW(app->confirm_action,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(action_procedure)));
-                app->automatic_toggle=CreateWindowW(L"BUTTON",L"Otomatik \u00e7eviri: KAPALI",WS_CHILD|WS_TABSTOP|BS_PUSHBUTTON,
+                app->automatic_toggle=CreateWindowW(L"BUTTON",L"Otomatik \u00e7eviri: KAPALI",WS_CHILD|WS_TABSTOP|BS_OWNERDRAW,
                     544,132,250,30,window,reinterpret_cast<HMENU>(static_cast<INT_PTR>(automatic_toggle_id)),GetModuleHandleW(nullptr),nullptr);
                 if(!app->automatic_toggle) return -1;
-                app->smaller_text=CreateWindowW(L"BUTTON",L"Yaz\u0131 -",WS_CHILD|WS_TABSTOP|BS_PUSHBUTTON,
+                app->smaller_text=CreateWindowW(L"BUTTON",L"Yaz\u0131 -",WS_CHILD|WS_TABSTOP|BS_OWNERDRAW,
                     0,0,1,1,window,reinterpret_cast<HMENU>(static_cast<INT_PTR>(smaller_text_id)),GetModuleHandleW(nullptr),nullptr);
-                app->larger_text=CreateWindowW(L"BUTTON",L"Yaz\u0131 +",WS_CHILD|WS_TABSTOP|BS_PUSHBUTTON,
+                app->larger_text=CreateWindowW(L"BUTTON",L"Yaz\u0131 +",WS_CHILD|WS_TABSTOP|BS_OWNERDRAW,
                     0,0,1,1,window,reinterpret_cast<HMENU>(static_cast<INT_PTR>(larger_text_id)),GetModuleHandleW(nullptr),nullptr);
                 if (!app->smaller_text || !app->larger_text) return -1;
                 app->layout_text();
                 if(!SetTimer(window,2,30,nullptr)) return -1;
                 app->sync_action();
                 return 0;
+            case WM_DRAWITEM:
+                if (l && reinterpret_cast<const DRAWITEMSTRUCT*>(l)->CtlType==ODT_BUTTON) {
+                    app->paint_button(*reinterpret_cast<const DRAWITEMSTRUCT*>(l));
+                    return TRUE;
+                }
+                break;
+            case WM_CTLCOLOREDIT:
+            case WM_CTLCOLORSTATIC:
+                if (app->single_selection && app->ui_edit_brush) {
+                    const auto dc=reinterpret_cast<HDC>(w);
+                    SetTextColor(dc,ui_text);
+                    SetBkColor(dc,ui_editor);
+                    return reinterpret_cast<LRESULT>(app->ui_edit_brush);
+                }
+                break;
+            case WM_ERASEBKGND:
+                return TRUE; // WM_PAINT renders the background with the frame.
             case WM_COMMAND:
                 if (LOWORD(w)==primary_action_id && HIWORD(w)==BN_CLICKED && reinterpret_cast<HWND>(l)==app->primary_action) app->primary();
                 else if (app->translation && LOWORD(w)==confirm_action_id && HIWORD(w)==BN_CLICKED &&
@@ -1201,7 +1390,7 @@ LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM w, LPARAM l) noexce
                 app->begin_close();
                 return 0;
             case WM_KEYDOWN:
-                if (w==VK_TAB && app->action_ready()) SetFocus(app->primary_action);
+                if (w==VK_TAB && app->primary_enabled()) SetFocus(app->primary_action);
                 else app->key(w);
                 return 0;
             case WM_LBUTTONDOWN:
@@ -1219,7 +1408,7 @@ LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM w, LPARAM l) noexce
                 app->dragging = false;
                 return 0;
             case WM_GETMINMAXINFO:
-                if (app->translation && app->single_selection) {
+                if (app->single_selection) {
                     auto* info = reinterpret_cast<MINMAXINFO*>(l);
                     info->ptMinTrackSize.x = std::max(info->ptMinTrackSize.x,720L);
                     info->ptMinTrackSize.y = std::max(info->ptMinTrackSize.y,550L);
@@ -1229,8 +1418,6 @@ LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM w, LPARAM l) noexce
                 if(app->single_selection) app->frozen.reset();
                 app->dragging = false;
                 ReleaseCapture();
-                if (app->primary_action && !(app->translation && app->single_selection))
-                    MoveWindow(app->primary_action,12,132,std::max(1, std::min(330,GET_X_LPARAM(l)-24)),30,TRUE);
                 app->layout_text();
                 InvalidateRect(window, nullptr, FALSE);
                 return 0;
@@ -1241,6 +1428,11 @@ LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM w, LPARAM l) noexce
                 PostQuitMessage(0);
                 return 0;
             case WM_NCDESTROY:
+                for (auto font : {app->ui_label,app->ui_heading,app->ui_title}) if (font) DeleteObject(font);
+                app->ui_label=app->ui_heading=app->ui_title=nullptr;
+                if (app->ui_edit_brush) DeleteObject(app->ui_edit_brush);
+                app->ui_edit_brush=nullptr;
+                app->paint_buffer.reset();
                 if (app->translation_font) {
                     DeleteObject(app->translation_font);
                     app->translation_font=nullptr;
@@ -1326,12 +1518,28 @@ void single_selection_test(App& a) {
     a.key(VK_RETURN);
     require(a.mode==Mode::regions && !a.pipeline.configured(),"Enter bypassed model startup readiness");
     a.local_readiness->store(1);
+    const auto selection_view=a.viewport();
     a.primary();
     require(a.mode==Mode::running && a.pipeline.configured() && a.config.regions.size()==1,
         "Single start failed to configure one region");
     require(!IsWindowVisible(a.turkish_text) && !IsWindowVisible(a.larger_text) &&
         !IsWindowVisible(a.smaller_text),"OCR-only mode showed translation controls");
-    a.key('R');
+    const auto running_view=a.viewport();
+    require(running_view.x==selection_view.x && running_view.y==selection_view.y &&
+        running_view.w==selection_view.w && running_view.h==selection_view.h,
+        "Starting moved or resized the preview");
+    require(IsWindowEnabled(a.primary_action) && control_text(a.primary_action)==L"Alan\u0131 de\u011fi\u015ftir",
+        "Running view did not expose the reselect action");
+    InvalidateRect(a.window,nullptr,FALSE);
+    UpdateWindow(a.window);
+    require(a.paint_buffer.dc && GetPixel(a.paint_buffer.dc,5,5)==ui_surface,
+        "The product shell was not drawn into its own paint buffer");
+    a.invalidate_preview();
+    RECT dirty{}, client{};
+    GetClientRect(a.window,&client);
+    require(GetUpdateRect(a.window,&dirty,FALSE) && dirty.top>=137 &&
+        dirty.bottom<=viewer_layout(client,false).top-10,"Preview refresh invalidated the surrounding interface");
+    a.primary();
     require(a.mode==Mode::regions && a.config.regions.empty() && !a.frozen && !a.action_ready(),
         "Reselect retained old region or froze the view");
     a.accept(a.demo_frame(800,600,5));
@@ -1720,7 +1928,7 @@ void recreate_window(App& a) {
     a.source_text={}; a.original_action_procedure=nullptr; a.original_confirm_procedure=nullptr;
     a.mode=Mode::content;
     if(!CreateWindowW(L"CompanionRegionsDebugM3",L"Oyun \u00c7eviri Yard\u0131mc\u0131s\u0131 - B\u00f6lge Se\u00e7imi",
-        WS_OVERLAPPEDWINDOW,CW_USEDEFAULT,CW_USEDEFAULT,1080,850,nullptr,nullptr,GetModuleHandleW(nullptr),&a))
+        WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,CW_USEDEFAULT,CW_USEDEFAULT,1080,850,nullptr,nullptr,GetModuleHandleW(nullptr),&a))
         throw std::runtime_error("Generated window re-creation failed");
     ShowWindow(a.window,SW_SHOW); UpdateWindow(a.window);
 }
@@ -2102,9 +2310,8 @@ void translation_ui_test(App& a, bool print_timing) {
         "Confirmed recovery after a provider failure failed");
     require(a.translation->confirmed_history_size()==1,"Recovered confirmation did not enter history");
 
-    // (g) An identical-text repeat observation: the admission clears into a
-    // pending view and the retained result re-appears without a second
-    // provider request, even though the Turkish text is unchanged.
+    // (g) An equivalent automatic observation refreshes the visible result
+    // without a second provider request or a blank interval.
     click_button(a.automatic_toggle,automatic_toggle_id);
     const std::string repeated_english="The harbour lights flicker twice.";
     const std::string repeated_turkish="Liman \xC4\xB1\xC5\x9F\xC4\xB1klar\xC4\xB1 iki kez titrer.";
@@ -2122,8 +2329,8 @@ void translation_ui_test(App& a, bool print_timing) {
     await_ocr_started(ocr_calls);
     release_ocr();
     // Drive the app's own admission call on the owner thread (the same call
-    // service_ocr makes) so the pending view is observable before the
-    // equivalence completion lands in the mailbox.
+    // service_ocr makes) so the view while refreshing is observable before the
+    // equivalent completion is polled.
     std::optional<OcrCompletion> completion;
     const auto spin_until=std::chrono::steady_clock::now()+std::chrono::seconds(15);
     for(;;) {
@@ -2135,15 +2342,16 @@ void translation_ui_test(App& a, bool print_timing) {
     a.consider_automatic_translation(completion->result);
     {
         const auto state=a.translation->region_state();
-        require(state.phase==TranslationPhase::pending && state.text_utf8.empty() &&
-            state.identity.sequence_id==a.sequence && state.work_pending,
-            "Identical repeat observation did not clear into a pending view first");
+        require(state.phase==TranslationPhase::terminal && state.status==TranslationStatus::success &&
+            state.identity.sequence_id!=a.sequence && state.work_pending,
+            "Equivalent automatic refresh disturbed the fresh displayed observation");
     }
-    require(control_text(a.turkish_text).empty(),"Identical repeat retained the old Turkish during pending");
+    require(control_text(a.turkish_text)==repeated_display,"Equivalent automatic refresh blanked the Turkish control");
     pump_until([&]{a.service_ocr(); const auto state=a.translation->region_state();
-        return state.phase==TranslationPhase::terminal && state.status==TranslationStatus::success; });
+        return state.phase==TranslationPhase::terminal && state.status==TranslationStatus::success &&
+            state.identity.sequence_id==a.sequence; });
     require(control_text(a.turkish_text)==repeated_display,
-        "Identical Turkish did not re-appear after pending (text_changed false)");
+        "Equivalent automatic refresh changed the displayed Turkish");
     require(a.translation->region_state().from_cache,"Repeat completion was not an equivalence hit");
     require(a.translation->equivalence_hits()==hits_before+1,"Equivalence hit not counted");
     require(translation_calls()==repeat_base+1,"Repeat observation started a second provider request");
@@ -2450,7 +2658,8 @@ void translation_ui_test(App& a, bool print_timing) {
         require(timing.dropped==0 && has_event("translation_submit",0,0) &&
             has_event("translation_skip",1,0) && has_event("translation_skip",3,0) &&
             has_event("translation_poll",static_cast<int>(TranslationStatus::quota_exhausted),0) &&
-            has_event("translation_control_set",0,1),"Timing trace lost rejection, skip, quota or cache information");
+            has_event("translation_poll",static_cast<int>(TranslationStatus::success),3),
+            "Timing trace lost rejection, skip, quota or cache information");
         for (std::size_t i=0;i<timing.events.size();++i) {
             const auto& event=timing.events[i];
             if (event.name!="translation_control_set") continue;
@@ -2778,12 +2987,12 @@ int main(int argc,char** argv) {
         }
         if(!app.demo){const auto target=verify_target(pid,hwnd);runtime.result=RoInitialize(RO_INIT_MULTITHREADED);if(FAILED(runtime.result))throw std::runtime_error("WinRT initialization failed");app.source=std::make_unique<companion::windows::WindowCaptureSource>(reinterpret_cast<std::uintptr_t>(target),companion::windows::CaptureBounds{},pid);app.source->start();}
         WNDCLASSW wc{};wc.lpfnWndProc=procedure;wc.hInstance=GetModuleHandleW(nullptr);wc.lpszClassName=L"CompanionRegionsDebugM3";wc.hCursor=LoadCursorW(nullptr,MAKEINTRESOURCEW(32515));if(!RegisterClassW(&wc))throw std::runtime_error("Window class registration failed");
-        if(!CreateWindowW(wc.lpszClassName,L"Oyun \u00c7eviri Yard\u0131mc\u0131s\u0131 - B\u00f6lge Se\u00e7imi",WS_OVERLAPPEDWINDOW,CW_USEDEFAULT,CW_USEDEFAULT,1080,850,nullptr,nullptr,wc.hInstance,&app))throw std::runtime_error("Window creation failed");
+        if(!CreateWindowW(wc.lpszClassName,L"Oyun \u00c7eviri Yard\u0131mc\u0131s\u0131",WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,CW_USEDEFAULT,CW_USEDEFAULT,1080,850,nullptr,nullptr,wc.hInstance,&app))throw std::runtime_error("Window creation failed");
         ShowWindow(app.window,SW_SHOW);UpdateWindow(app.window);
         if(self){single_selection_test(app);self_test(app);three_region_ocr_test(app);subtitle_ui_test(app);
             translation_ui_test(app,measure_translation);recreate_window(app);ocr_self_test(app);return 0;}
         if(engine_test){engine_demo_test(app);return 0;}
-        if(!SetTimer(app.window,1,30,nullptr))throw std::runtime_error("Timer creation failed");
+        if(!SetTimer(app.window,1,demo?100:30,nullptr))throw std::runtime_error("Timer creation failed");
         MSG msg{};int status;while((status=GetMessageW(&msg,nullptr,0,0))>0){TranslateMessage(&msg);DispatchMessageW(&msg);}if(status<0)throw std::runtime_error("Message loop failed");
         if (app.viewer_timing) {
             const auto scope = demo

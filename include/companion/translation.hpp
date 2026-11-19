@@ -191,7 +191,9 @@ public:
     // age-gated. Automatic admissions require the opt-in flag, a fresh
     // observation and the documented length policy; they never enter the
     // confirmed history. Older identities than the latest submit are ignored.
-    // An accepted submission clears the displayed text and enters pending.
+    // Accepted work normally clears the display and enters pending. An
+    // equivalent automatic refresh can keep the fresh displayed result until
+    // poll() applies the new observation or the old result expires.
     // Returns false when the submission was rejected or ignored.
     bool submit(TranslationObservation value);
     // Identity-stale completions are discarded; automatic completions past the

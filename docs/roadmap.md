@@ -1,6 +1,6 @@
 ﻿# Windows PS5 Translation Delivery Roadmap
 
-Updated 2026-11-19. Start with [current state](current-state.md). This is the active backlog for the first supported Windows release. Historical plans and experiment reports remain evidence for their own scope.
+Updated 2026-11-20. Start with [current state](current-state.md). This is the active backlog for the first supported Windows release. Historical plans and experiment reports remain evidence for their own scope.
 
 ## Product requirements
 
@@ -64,7 +64,7 @@ The sequencing below lets product integration progress with deterministic fixtur
 
 #### Viewer readability
 
-1. **Implemented.** Use labeled English and Turkish panels with more room for multiline text. Both use Segoe UI, default to 16 pt, and share session-local controls from 12 to 32 pt. Give the game preview its own space and keep the selected rectangle stable when resizing. Keep diagnostic thumbnails in the OCR-only view.
+1. **Implemented.** Use a dark single-region view with labeled English and Turkish panels, fixed preview placement and a visible reselect action. Both panels default to 16 pt Segoe UI and share session-local controls from 12 to 32 pt. Buffer preview painting, hide diagnostic counters from the product view, and keep visible Turkish on fresh equivalent automatic reads.
 2. **Visual acceptance.** On Windows at 100%, 125% and 150% scaling, check Turkish letters, multiline wrapping and scrolling at the minimum and maximum text sizes. Check the minimum window size, maximize/restore, and moving the window between monitors. Verify editing, keyboard focus, confirmation and reselecting an area with translation running. Record clipping, unreadable states or focus issues with sanitized generated evidence.
 3. **Live acceptance.** Include player readability and convenience in P5. Check that pending, error, recovered and expired states are clear while the player uses the TV and controller.
 

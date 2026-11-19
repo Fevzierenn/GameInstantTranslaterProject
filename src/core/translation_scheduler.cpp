@@ -362,6 +362,15 @@ bool TranslationScheduler::submit(TranslationObservation value) {
         if (entry.sample_id == input.sample_id) { continue; } // Never the current source.
         input.context.push_back({entry.sample_id, entry.source_text});
     }
+    // Repeated automatic observations can refresh an already visible result
+    // without making it blink on every read. The complete cache key proves
+    // equivalence, including context and revision. The old observation still
+    // expires on schedule if the refreshed completion has not reached poll().
+    const bool keep_visible = value.admission == TranslationAdmission::automatic_opt_in &&
+        s.view.phase == TranslationPhase::terminal && s.view.status == TranslationStatus::success &&
+        s.view.display_expires_at && s.options.now() < *s.view.display_expires_at &&
+        s.retained_key && s.retained_result && !s.view.text_utf8.empty() &&
+        s.view.text_utf8 == s.retained_result->text_utf8 && s.key_of(input) == *s.retained_key;
     if (value.admission == TranslationAdmission::confirmed_source) {
         // Enters the confirmed history only after this request's context is
         // fixed; a re-confirmation replaces its own earlier entry and
@@ -382,10 +391,11 @@ bool TranslationScheduler::submit(TranslationObservation value) {
         // Bound the pending replacement: the superseded request is stopped.
         s.stop_active();
     }
-    // Publish an empty pending view until a completion matches this source.
-    s.view = {};
-    s.view.identity = value.identity;
-    s.view.phase = TranslationPhase::pending;
+    if (!keep_visible) {
+        s.view = {};
+        s.view.identity = value.identity;
+        s.view.phase = TranslationPhase::pending;
+    }
     s.changed.notify_all();
     return true;
 }
