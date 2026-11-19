@@ -3,7 +3,7 @@
 #     [-TargetProcessId <id>] [-TargetWindowHandle <hwnd>]
 #     [-OcrEngine tesseract|local] [-LocalProfile baseline|sensitive] [-LocalConfig <path>]
 #     [-TranslationEngine none|simulated|deepl] [-DeeplConfig <absolute private config>]
-#     [-ValidateOnly] [-PrintArguments]
+#     [-MeasureTranslation] [-ValidateOnly] [-PrintArguments]
 # -ValidateOnly checks prerequisites offline; no window, capture or API call.
 # -PrintArguments validates and prints the exact regions_debug engine argument
 # plan as JSON; it never reaches target detection or launch.
@@ -19,6 +19,7 @@ param(
     [string]$LocalConfig,
     [ValidateSet("none", "simulated", "deepl")][string]$TranslationEngine = "none",
     [string]$DeeplConfig,
+    [switch]$MeasureTranslation,
     [switch]$ValidateOnly,
     [switch]$PrintArguments
 )
@@ -32,6 +33,9 @@ if ($LocalProfile -ne 'baseline' -and $LocalConfig) {
 }
 if ($DeeplConfig -and $TranslationEngine -ne 'deepl') {
     throw 'DeeplConfig requires TranslationEngine deepl; no engine was substituted.'
+}
+if ($MeasureTranslation -and $TranslationEngine -eq 'none') {
+    throw 'MeasureTranslation requires a translation engine.'
 }
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $viewer = Join-Path $projectRoot 'build\release\regions_debug.exe'
@@ -160,6 +164,7 @@ if ($TranslationEngine -eq 'simulated') {
         ('"' + $deeplBootstrap + '"'), '--deepl-config', ('"' + $deeplConfiguration + '"'),
         '--deepl-fingerprint', $deeplFingerprint, '--deepl-context', $deeplContext)
 }
+if ($MeasureTranslation) { $engineArguments += '--measure-translation' }
 foreach ($required in $requiredFiles) {
     if (-not (Test-Path -LiteralPath $required -PathType Leaf)) {
         throw 'Existing viewer or OCR dependency is missing; nothing was installed or launched.'
@@ -224,11 +229,13 @@ if ($TranslationEngine -eq 'simulated') {
 $logDirectory = Join-Path $projectRoot 'logs'
 New-Item -ItemType Directory -Path $logDirectory -Force | Out-Null
 $runId = [Guid]::NewGuid().ToString('N')
+$viewerStdout = Join-Path $logDirectory "live-ocr-$runId.stdout.local.log"
 # Explicitly requested interactive viewer; logs stay private and are not echoed.
 $viewerProcess = Start-Process -FilePath $viewer -ArgumentList $launchArguments -WorkingDirectory $projectRoot `
-    -WindowStyle Normal -RedirectStandardOutput (Join-Path $logDirectory "live-ocr-$runId.stdout.local.log") `
+    -WindowStyle Normal -RedirectStandardOutput $viewerStdout `
     -RedirectStandardError (Join-Path $logDirectory "live-ocr-$runId.stderr.local.log") -PassThru
 Write-Output "Live OCR viewer requested (process $($viewerProcess.Id)); verify the window is visible."
+if ($MeasureTranslation) { Write-Output "Viewer timing will be written on orderly close to $viewerStdout" }
 Write-Output 'Draw one complete text region directly on the game preview, then click OCR start. Draw again to replace it; R reselects.'
 if ($TranslationEngine -eq 'none') {
     Write-Output 'This viewer shows original English OCR only; no translation engine was requested. Escape closes the viewer.'

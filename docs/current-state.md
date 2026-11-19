@@ -1,6 +1,6 @@
 # Session Handoff
 
-Updated: 2026-11-19. Turkish conversation; English engineering files. The workspace is configured for `opencode-go/glm-5.3`. The user allowed GLM delegation for the viewer increment. This session's collaboration tool did not expose GLM and the integrator worked without delegation. Configuration is not independent runtime identity attestation.
+Updated: 2026-11-19. Turkish conversation; English engineering files. A standalone OpenCode review completed with explicit routing to `opencode-go/glm-5.3`. The review was limited to a text-only design brief with tool permissions denied.
 
 ## Current Task and Live State
 
@@ -44,7 +44,9 @@ P3 follow-up: manual-mode invalidation now compares successive raw OCR text sepa
 
 P3 viewer readability: the running translation view puts the preview above labeled English and Turkish multiline panels. Both use Segoe UI at 16 pt by default. The size buttons change both by 2 pt within 12–32 pt for the current session. Panel height follows the window and diagnostic thumbnails remain in the OCR-only view. Both generated owned-window runs passed for Turkish-specific uppercase/lowercase characters, long-line wrapping, size limits, minimum-window control bounds, selection geometry, and unchanged text and request counts after resize. Both full CTest presets passed 101/101 during this increment, with the final Debug viewer CLI subset also passing 35/35. The Windows visual inspection tool failed to initialize, so monitor scaling and visual acceptance are pending.
 
-NEXT: visually accept the viewer at 100%, 125% and 150% Windows scaling, including focus, wrapping and scrolling. Start P4 with clean-source Turkish review and app-side end-to-end timestamps. Continue P0 child-side profiling and P1 small/stylized text work. P6 prepares a reproducible setup for the P5 trial. Live quality, delay and TV/controller continuity require a confirmed game target. See the [release backlog](roadmap.md#work-packages-and-ownership).
+P4 viewer timing is available through `--measure-translation` or the launcher's `-MeasureTranslation`. A bounded, text-free trace records frame acquisition metadata, OCR poll, translation admission or skip, translation poll and successful visible-control writes. Both generated fake-provider fixtures recorded 72 events, including 14 control writes, 4 discarded completions and zero trace drops. The first path's 25 ms interval came from the injected test clock. Host-to-control, worker service and physical display are distinct measurements. Both full CTest presets passed 102/102. The configured local OCR and DeepL also passed offline launcher validation with timing enabled. Private generated evidence is under `build/viewer-timing-20261119/`. [Trace contract and reproduction](live-translation-launch.md#viewer-timing).
+
+NEXT: feed paced saved video through the viewer and correlate host-to-control timings with human-labeled source visibility and completeness. Start the clean-source Turkish review independently of OCR. Visual acceptance at 100%, 125% and 150% Windows scaling is pending after a second failure to initialize the visual inspection tool. Continue P0 child-side profiling and P1 small/stylized text work. P6 prepares a reproducible setup for the P5 trial. Live quality, delay and TV/controller continuity require a confirmed game target. See the [release backlog](roadmap.md#work-packages-and-ownership).
 
 ## Implemented Runtime
 

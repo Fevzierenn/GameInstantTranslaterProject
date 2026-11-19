@@ -143,6 +143,10 @@ class DeeplWrongConfigurationTests(unittest.TestCase):
         self.assert_launcher_failure('-DeeplConfig', self.directory / 'deepl.json',
                                      message='DeeplConfig requires TranslationEngine deepl')
 
+    def test_measurement_requires_translation_engine(self):
+        self.assert_launcher_failure('-MeasureTranslation',
+                                     message='MeasureTranslation requires a translation engine')
+
     def test_missing_config_file(self):
         missing = self.directory / 'absent-deepl.json'
         self.assert_launcher_failure('-TranslationEngine', 'deepl', '-DeeplConfig', missing,
@@ -281,6 +285,11 @@ class ArgumentMappingTests(unittest.TestCase):
         self.assertEqual([item for item in arguments if item.startswith('--deepl')],
                          ['--deepl-simulated'])
         self.assertNotIn('translation_context', plan)
+
+    def test_measurement_argument_is_explicit(self):
+        default = self.plan('-TranslationEngine', 'simulated')
+        measured = self.plan('-TranslationEngine', 'simulated', '-MeasureTranslation')
+        self.assertEqual(engine_arguments(measured), engine_arguments(default) + ['--measure-translation'])
 
     def test_ocr_only_argument_plan_is_unchanged(self):
         plan = self.plan()

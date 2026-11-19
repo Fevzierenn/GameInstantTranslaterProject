@@ -55,6 +55,26 @@ The API key stays in its ignored file under `build\translation-context\credentia
   ```
 - `-PrintArguments` is the offline test seam: it validates everything above and prints the exact `regions_debug` engine argument plan as JSON (`--pid`/`--hwnd` are derived from the confirmed target at launch and never appear). If both switches are given, `-ValidateOnly` wins.
 
+## Viewer timing
+
+Pass `-MeasureTranslation` with `-TranslationEngine simulated` or `-TranslationEngine deepl` to enable the viewer's `--measure-translation` flag. The launcher prints the private stdout log path. Close the viewer normally to flush the measurements. To exercise the same schema offline with a generated source, fake providers and an injected clock, run:
+
+```powershell
+.\build\release\regions_debug.exe --self-test --run --measure-translation
+```
+
+The `viewer_timing_v1` CSV rows contain only event names, local numerical identities, timestamps and outcome codes. Join within one run on session, generation, OCR epoch, sequence and region. Use revision to distinguish edited submissions for the same OCR observation. `acquired_us` comes from the source frame metadata and `observed_us` from the UI's steady clock, relative to the same run origin. Subtract them at `translation_control_set` for acquisition-to-control time.
+
+| Event | Observation point | Status | Detail |
+| --- | --- | --- | --- |
+| `ocr_poll` | UI receives an OCR completion for region 0 | [OcrStatus](../include/companion/ocr.hpp) ordinal | 1 for nonempty result |
+| `translation_submit` | Scheduler returns from the admission call | 1 accepted, 0 rejected | 0 confirmed, 1 automatic |
+| `translation_skip` | Automatic admission fails the viewer's eligibility check | 0 empty, 1 below minimum, 2 above maximum, 3 outside the age window | 0 |
+| `translation_poll` | UI receives a translation completion | [TranslationStatus](../include/companion/translation.hpp) ordinal | Bit 0 cache, bit 1 nonempty |
+| `translation_control_set` | A nonempty result is successfully written to the visible Windows control | 0 | 1 cache |
+
+The scope line labels the fixture, generated source or game path and tells whether replies are simulated. Keep cached results separate in provider-related comparisons. Repeated identical submissions can share an identity, so use per-submit intervals only where the attribution is unambiguous. The discarded completion count is aggregate. Replaced pending requests, successful results that produce no visible write, and frames without an OCR completion require additional coverage accounting. Display writes are UI handoffs. Panel paint, monitor presentation, worker-ready times and console/network delay are outside these intervals. The viewer buffers up to 16,384 events. A nonzero dropped count indicates an incomplete trace.
+
 ## Tests
 
 `tests/start_live_ocr_tests.py` (offline only: no window, no capture, no network, no real key) covers the OCR-only default/explicit-none output, the local-engine output, simulated validation, DeepL validation with a synthetic temp config (context on and off, fingerprint verified against the real worker logic imported in-process), the wrong-configuration errors (missing config, invalid JSON, missing/relative/absent python path, bad context value, fingerprint query failure with the allowlisted worker reason), the exact five-flag argument mapping, and that the OCR-only argument plan is unchanged. Cases needing the built viewer or pinned Tesseract files skip with an explicit reason when those private artifacts are absent; the wrong-configuration cases need no artifacts and always run.

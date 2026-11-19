@@ -78,6 +78,48 @@ TranslationIdentity translation_identity(const OcrIdentity& identity, std::uint6
     value.region_index=identity.region_index;
     return value;
 }
+// App-owner telemetry contains only locally generated identities and numeric
+// outcomes. Buffering avoids doing log I/O on the timed UI path.
+struct ViewerTiming {
+    using Clock = std::chrono::steady_clock;
+    struct Event {
+        std::string_view name;
+        TranslationIdentity identity;
+        std::int64_t acquired_us, observed_us;
+        int status, detail;
+    };
+    static constexpr std::size_t event_limit = 16384;
+    Clock::time_point origin;
+    std::vector<Event> events;
+    std::size_t dropped = 0;
+
+    explicit ViewerTiming(Clock::time_point start) : origin(start) { events.reserve(event_limit); }
+
+    void record(std::string_view name, const TranslationIdentity& identity, Clock::time_point acquired,
+        Clock::time_point observed, int status, int detail) {
+        if (events.size()==event_limit) {
+            ++dropped;
+            return;
+        }
+        const auto offset = [&](Clock::time_point point) {
+            return std::chrono::duration_cast<std::chrono::microseconds>(point-origin).count();
+        };
+        events.push_back({name,identity,offset(acquired),offset(observed),status,detail});
+    }
+
+    void print(std::ostream& output, std::string_view scope, std::uint64_t discarded) const {
+        output << "viewer_timing_v1_scope=" << scope << '\n';
+        output << "viewer_timing_v1,event,session,generation,ocr_epoch,sequence,revision,region,acquired_us,observed_us,status,detail\n";
+        for (const auto& event : events) {
+            const auto& id = event.identity;
+            output << "viewer_timing_v1," << event.name << ',' << id.session_id << ',' << id.region_generation << ','
+                << id.ocr_epoch << ',' << id.sequence_id << ',' << id.source_revision << ',' << id.region_index
+                << ',' << event.acquired_us << ',' << event.observed_us << ',' << event.status << ',' << event.detail << '\n';
+        }
+        output << "viewer_timing_v1_dropped=" << dropped << '\n';
+        output << "viewer_timing_v1_discarded_completions=" << discarded << '\n';
+    }
+};
 // Mirrors the translation scheduler's source normalization (fold CRLF to LF,
 // trim ASCII space, reject controls other than newline/tab plus DEL) so the
 // app's revision and bound-source comparisons agree with what submit() admits.
@@ -119,6 +161,7 @@ struct App {
     // after every admission and every completion, including identical text
     // (35f63a0: an accepted submission clears the old Turkish instantly).
     std::unique_ptr<TranslationScheduler> translation;
+    std::unique_ptr<ViewerTiming> viewer_timing;
     HWND turkish_text=nullptr, confirm_action=nullptr, automatic_toggle=nullptr;
     HWND smaller_text=nullptr, larger_text=nullptr;
     // The two child editors borrow this font until they are destroyed or rebound.
@@ -147,6 +190,12 @@ struct App {
     // separate from the editable source used for the confirmed request.
     std::string translation_bound_ocr_text;
     std::function<std::chrono::steady_clock::time_point()> translation_now=[] { return std::chrono::steady_clock::now(); };
+    bool submit_translation(const TranslationObservation& value) {
+        const bool accepted = translation->submit(value);
+        if (viewer_timing) viewer_timing->record("translation_submit",value.identity,value.acquired_at,
+            translation_now(),accepted,static_cast<int>(value.admission));
+        return accepted;
+    }
     // Mirrored scheduler admission policy so ineligible automatic sources clear
     // the old Turkish instead of leaving a stale translation on screen.
     std::chrono::milliseconds translation_max_admission_age{3500};
@@ -764,7 +813,7 @@ struct App {
         observation_value.source_text=std::move(text);
         observation_value.admission=TranslationAdmission::confirmed_source;
         observation_value.acquired_at=state.acquired_at.value_or(translation_now());
-        if(!translation->submit(observation_value)) {
+        if(!submit_translation(observation_value)) {
             // Rejected confirmation: never report the source as confirmed and
             // never touch the revision ledger. The scheduler's typed rejection
             // (or the untouched current view) surfaces through the status copy.
@@ -812,7 +861,7 @@ struct App {
             observation.admission=TranslationAdmission::automatic_opt_in;
             observation.acquired_at=result.acquired_at;
             // A scheduler policy rejection also counts as ineligible.
-            if(translation->submit(observation)) {
+            if(submit_translation(observation)) {
                 std::string bound=result.text_utf8;
                 (void)normalize_source_text(bound);
                 translation_bound_ocr_text=std::move(bound);
@@ -821,6 +870,15 @@ struct App {
                 translation_bound_ocr_text.clear();
             }
         } else {
+            if (viewer_timing) {
+                // Ordered reasons match the eligibility checks. This event
+                // deliberately stays separate from a scheduler submission.
+                const int reason = result.text_utf8.empty() ? 0 :
+                    result.text_utf8.size()<translation_min_source_bytes ? 1 :
+                    result.text_utf8.size()>translation_max_source_bytes ? 2 : 3;
+                viewer_timing->record("translation_skip",translation_identity(result.identity,0),
+                    result.acquired_at,now,reason,0);
+            }
             translation->clear_region();
             translation_bound_ocr_text.clear();
         }
@@ -851,15 +909,23 @@ struct App {
     void sync_translation_text() {
         if(!turkish_text) return;
         std::wstring value;
+        std::optional<TranslationRegionState> displayed_state;
         if(translation && !closing && !fatal_error && mode==Mode::running) {
-            const auto state=translation->region_state();
-            if(state.phase==TranslationPhase::terminal && state.status==TranslationStatus::success)
+            auto state=translation->region_state();
+            if(state.phase==TranslationPhase::terminal && state.status==TranslationStatus::success) {
                 value=wide_text(state.text_utf8);
+                if (viewer_timing && !value.empty()) displayed_state=std::move(state);
+            }
         }
         const int length=GetWindowTextLengthW(turkish_text);
         std::wstring current(static_cast<std::size_t>(length)+1,L'\0');
         GetWindowTextW(turkish_text,current.data(),length+1); current.resize(static_cast<std::size_t>(length));
-        if(current!=value) SetWindowTextW(turkish_text,value.c_str());
+        if(current!=value && SetWindowTextW(turkish_text,value.c_str()) && displayed_state &&
+            displayed_state->acquired_at && translation_panels_visible() && IsWindowVisible(turkish_text) &&
+            !IsIconic(window)) {
+            viewer_timing->record("translation_control_set",displayed_state->identity,
+                *displayed_state->acquired_at,translation_now(),0,displayed_state->from_cache);
+        }
     }
     void set_translation_font(int points) {
         const auto dc = GetDC(window);
@@ -927,6 +993,11 @@ struct App {
         }
         if(ocr) {
             if(auto completion=ocr->poll()) {
+                if (viewer_timing && completion->result.identity.region_index==0) {
+                    const auto& result=completion->result;
+                    viewer_timing->record("ocr_poll",translation_identity(result.identity,0),result.acquired_at,
+                        translation_now(),static_cast<int>(result.status),!result.text_utf8.empty());
+                }
                 if(subtitle_mode && subtitle_presentation) subtitle_presentation->consume(completion->result);
                 // Every fresh region-0 observation drives the translation
                 // display: automatic admission under the opt-in, or the
@@ -939,7 +1010,12 @@ struct App {
         if(translation) {
             // poll() is the only completion path; a discarded late reply returns
             // nothing and the display below always re-reads region_state().
-            (void)translation->poll();
+            if (const auto completion=translation->poll(); viewer_timing && completion) {
+                const auto& result=completion->result;
+                const int detail=(result.from_cache ? 1 : 0) | (!result.text_utf8.empty() ? 2 : 0);
+                viewer_timing->record("translation_poll",result.identity,result.acquired_at,
+                    translation_now(),static_cast<int>(result.status),detail);
+            }
             sync_translation_text();
             if(confirm_action) EnableWindow(confirm_action,translation_confirm_ready());
         }
@@ -1648,7 +1724,7 @@ void recreate_window(App& a) {
         throw std::runtime_error("Generated window re-creation failed");
     ShowWindow(a.window,SW_SHOW); UpdateWindow(a.window);
 }
-void translation_ui_test(App& a) {
+void translation_ui_test(App& a, bool print_timing) {
     // Generated owned-window translation fixture: the app's own window plus two
     // gated fake providers (OCR and translation). No capture, engine, network
     // or PS5 evidence is involved, and no reply here is real translation
@@ -1658,6 +1734,7 @@ void translation_ui_test(App& a) {
     auto ocr_state=std::make_shared<FakeOcrState>();
     auto translation_state=std::make_shared<FakeTranslationState>();
     const auto origin=std::chrono::steady_clock::now();
+    a.viewer_timing=std::make_unique<ViewerTiming>(origin);
     auto elapsed=std::make_shared<std::atomic<std::int64_t>>(0);
     auto fixture_now=[origin,elapsed]{return origin+std::chrono::milliseconds(elapsed->load());};
     OcrSchedulerOptions ocr_options;
@@ -1772,11 +1849,24 @@ void translation_ui_test(App& a) {
             submitted.back().context.empty(),
             "Confirmed submission was not the exact normalized observation text");
     }
+    elapsed->store(75);
     release_translation();
     pump_until([&]{a.service_ocr(); const auto state=a.translation->region_state();
         return state.phase==TranslationPhase::terminal && state.status==TranslationStatus::success; });
     require(control_text(a.turkish_text)==expected_turkish,
         "Turkish multiline area missing the synthetic translation");
+    {
+        const auto& trace=a.viewer_timing->events;
+        require(trace.size()==4 && trace[0].name=="ocr_poll" && trace[1].name=="translation_submit" &&
+            trace[2].name=="translation_poll" && trace[3].name=="translation_control_set",
+            "Timing trace missed or reordered the first delivery stages");
+        require(std::all_of(trace.begin(),trace.end(),[&](const auto& event) {
+            return event.identity==trace.front().identity && event.acquired_us==50000;
+        }),"Timing trace lost the source identity or acquisition time");
+        require(trace[0].observed_us==50000 && trace[1].observed_us==50000 &&
+            trace[2].observed_us==75000 && trace[3].observed_us==75000 &&
+            trace[1].status==1 && trace[3].detail==0,"Timing trace used an incorrect stage timestamp or result");
+    }
     require(a.translation->confirmed_history_size()==1,"Confirmed source did not enter the confirmed history");
     auto font_height = [](HWND control) {
         const auto font = reinterpret_cast<HFONT>(SendMessageW(control,WM_GETFONT,0,0));
@@ -2350,6 +2440,27 @@ void translation_ui_test(App& a) {
     pump_until([&]{a.service_ocr();return !IsWindow(a.window);});
     require(a.translation->shutdown_complete() && a.ocr->shutdown_complete(),
         "Close finished before worker cleanup completed");
+    {
+        const auto& timing=*a.viewer_timing;
+        const auto has_event=[&](std::string_view name, int status, int detail) {
+            return std::any_of(timing.events.begin(),timing.events.end(),[&](const auto& event) {
+                return event.name==name && event.status==status && event.detail==detail;
+            });
+        };
+        require(timing.dropped==0 && has_event("translation_submit",0,0) &&
+            has_event("translation_skip",1,0) && has_event("translation_skip",3,0) &&
+            has_event("translation_poll",static_cast<int>(TranslationStatus::quota_exhausted),0) &&
+            has_event("translation_control_set",0,1),"Timing trace lost rejection, skip, quota or cache information");
+        for (std::size_t i=0;i<timing.events.size();++i) {
+            const auto& event=timing.events[i];
+            if (event.name!="translation_control_set") continue;
+            require(i>0 && timing.events[i-1].name=="translation_poll" &&
+                timing.events[i-1].identity==event.identity && timing.events[i-1].status==static_cast<int>(TranslationStatus::success),
+                "Control write was attributed to a different or unsuccessful completion");
+        }
+        if (print_timing) timing.print(std::cout,"synthetic_fixture",a.translation->discarded_completions());
+        a.viewer_timing.reset();
+    }
     a.translation.reset(); a.ocr.reset(); a.translation_simulated=false;
     // Restore the legacy internal multi-region contract harness, not a user flow.
     a.single_selection=false; a.mode=Mode::content; a.config={};
@@ -2435,6 +2546,7 @@ int main(int argc,char** argv) {
         std::filesystem::path deepl_python,deepl_bootstrap,deepl_config;
         std::string deepl_fingerprint;
         bool deepl_simulated=false,deepl_context_on=true,deepl_context_selected=false;
+        bool measure_translation=false;
         bool demo=false,self=false,engine_test=false,run=false,subtitle_mode=false,subtitle_prepare=false;DWORD pid=0;std::uintptr_t hwnd=0;
         auto preparation_profile=OcrPreparationProfile::baseline;
         for(int i=1;i<argc;++i) {
@@ -2452,6 +2564,7 @@ int main(int argc,char** argv) {
                     "DeepL bridge: --deepl-python <absolute-python> --deepl-bootstrap <absolute-tools/deepl_translation_worker.py> "
                     "--deepl-config <absolute-private-config> --deepl-fingerprint <64-lowercase-hex> (all four required; translation-enabled build).\n"
                     "Display-only: --deepl-context <on|off> (launch-bound; the worker fingerprint binds one mode per launch).\n"
+                    "Optional --measure-translation emits text-free viewer stage timings on orderly close.\n"
                     "Requires an OCR-enabled build and an explicitly verified engine/model. No engine discovery.\n"
                     "Draw one region directly, then start; R/C: reselect; S: scene boundary; Esc: close. No saved images/settings.\n";
                 return 0;
@@ -2460,6 +2573,7 @@ int main(int argc,char** argv) {
             else if(f=="--self-test"&&!self) self=true;
             else if(f=="--demo-ocr-test"&&!engine_test) engine_test=true;
             else if(f=="--run"&&!run) run=true;
+            else if(f=="--measure-translation"&&!measure_translation) measure_translation=true;
             else if(f=="--ocr-subtitle-prepare"&&!subtitle_prepare) {
 #ifndef COMPANION_REGIONS_OCR
                 throw std::invalid_argument("OCR is disabled in this build");
@@ -2591,7 +2705,11 @@ int main(int argc,char** argv) {
         if((self||engine_test)!=run || (self&&engine_test) || ((self||engine_test)&&(demo||pid||hwnd)) || (demo&&(pid||hwnd)) || (!demo&&!self&&!engine_test&&!pid) || (hwnd&&!pid))throw std::invalid_argument("Use --demo, explicit --pid [--hwnd], or --self-test --run");
         if(engine_test && ocr_executable.empty()) throw std::invalid_argument("Generated engine UI test requires both explicit OCR paths");
         if(subtitle_mode && ocr_executable.empty() && !local_requested) throw std::invalid_argument("Subtitle mode requires both explicit OCR paths");
+        if (measure_translation && !self && (engine_test || (!deepl_requested && !deepl_simulated) ||
+            (ocr_executable.empty() && !local_requested)))
+            throw std::invalid_argument("Viewer timing requires both OCR and translation, or --self-test --run");
         Runtime runtime;App app;app.single_selection=!(self||engine_test); if(app.single_selection) { app.mode=Mode::regions; app.config.content={0,0,1,1}; } app.demo=demo||self||engine_test; app.subtitle_mode=subtitle_mode; app.preparation_profile=preparation_profile;
+        if (measure_translation && !self) app.viewer_timing=std::make_unique<ViewerTiming>(app.translation_now());
 #ifdef COMPANION_REGIONS_OCR
         if(!ocr_executable.empty() || local_requested) {
             companion::windows::TesseractCliOptions options{ocr_executable,ocr_tessdata};
@@ -2663,9 +2781,16 @@ int main(int argc,char** argv) {
         if(!CreateWindowW(wc.lpszClassName,L"Oyun \u00c7eviri Yard\u0131mc\u0131s\u0131 - B\u00f6lge Se\u00e7imi",WS_OVERLAPPEDWINDOW,CW_USEDEFAULT,CW_USEDEFAULT,1080,850,nullptr,nullptr,wc.hInstance,&app))throw std::runtime_error("Window creation failed");
         ShowWindow(app.window,SW_SHOW);UpdateWindow(app.window);
         if(self){single_selection_test(app);self_test(app);three_region_ocr_test(app);subtitle_ui_test(app);
-            translation_ui_test(app);recreate_window(app);ocr_self_test(app);return 0;}
+            translation_ui_test(app,measure_translation);recreate_window(app);ocr_self_test(app);return 0;}
         if(engine_test){engine_demo_test(app);return 0;}
         if(!SetTimer(app.window,1,30,nullptr))throw std::runtime_error("Timer creation failed");
-        MSG msg{};int status;while((status=GetMessageW(&msg,nullptr,0,0))>0){TranslateMessage(&msg);DispatchMessageW(&msg);}if(status<0)throw std::runtime_error("Message loop failed");return 0;
+        MSG msg{};int status;while((status=GetMessageW(&msg,nullptr,0,0))>0){TranslateMessage(&msg);DispatchMessageW(&msg);}if(status<0)throw std::runtime_error("Message loop failed");
+        if (app.viewer_timing) {
+            const auto scope = demo
+                ? (deepl_simulated ? "generated_source_simulated_translation" : "generated_source_deepl")
+                : (deepl_simulated ? "game_capture_simulated_translation" : "game_capture_deepl");
+            app.viewer_timing->print(std::cout,scope,app.translation->discarded_completions());
+        }
+        return 0;
     }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }

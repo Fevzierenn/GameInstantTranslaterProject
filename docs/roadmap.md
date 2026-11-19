@@ -60,7 +60,7 @@ The sequencing below lets product integration progress with deterministic fixtur
 - The launcher maps `-TranslationEngine none|simulated|deepl` onto the viewer's five DeepL flags with a config-derived interpreter and context and an offline fingerprint; `-ValidateOnly` checks prerequisites without a window, capture or API call. See [launcher contract](live-translation-launch.md).
 - Full CTest passes 101/101 in Debug and Release. Everything to date is generated/synthetic evidence: a live run with the real DeepL bridge requires a user-confirmed Chiaki game target, and live UI observations belong to P5's trial, not to this package's fixtures.
 
-- A failed OCR read preserves a fresh Turkish result until its existing expiry. Confirm during the live trial whether that behavior is preferable to immediate clearing. Rejected submissions receive generic UI copy. P4 owns the app-side timestamped event hook and should separate worker warm-up from steady state. The worker has no readiness handshake.
+- A failed OCR read preserves a fresh Turkish result until its existing expiry. Confirm during the live trial whether that behavior is preferable to immediate clearing. Rejected submissions receive generic UI copy. P4 needs to separate worker warm-up from steady state. The worker has no readiness handshake.
 
 #### Viewer readability
 
@@ -72,8 +72,10 @@ The sequencing below lets product integration progress with deterministic fixtur
 
 **Owner and files.** Own the integrated benchmark, quality references and report. Begin clean-source Turkish review in parallel. Run the measured flow once P2/P3 are integrated and use P0/P1 results to diagnose gaps.
 
+- The viewer now has opt-in, text-free acquisition, OCR poll, translation admission, translation poll and control-write timing with cache and evidence-scope labels. The generated fixture verifies stage order, identity joins and the clock with fake providers. See the [trace contract and reproduction](live-translation-launch.md#viewer-timing).
 - Hand-review clean English and Turkish pairs for idioms, negation, intent, names, numbers, game terms, tone and profanity. Include the previously reported failures where a trustworthy source is available. Judge clean-source translation separately from the raw OCR flow. Compare context on/off only on a frozen comparable set when it helps decide the default. Execution success and an HTTP response alone do not establish meaning preservation.
 - Measure host acquisition to OCR/translation/display, with startup, queue, OCR, provider and UI delivery separated. Report successful-display p50/p95/max and sample counts, dropped/expired/cancelled work, recognized and translated coverage, slow/short events, and whether Turkish appeared before each evaluated source disappeared. Validate on paced supplied video or an owned source through the same viewer path. Report timing origins accurately; host-local timestamps do not include unmeasured console/network delay.
+- Reuse the existing bounded libVLC playback bridge for the opt-in Windows replay benchmark. Keep decoder callback time separate from media timestamps and retain delivered sequence, gaps and drops. See the [paced replay evidence rules](video-validation-plan.md).
 - Exit evidence is a reviewed Turkish sample set and a repeatable integrated timing report. Use it to agree the responsiveness target and supported setup with the user before claiming live readiness. Material meaning inversions, invented numbers, unresolved stale displays and unexplained missing display intervals are actionable defects. The repository currently has no agreed product-wide p95 target.
 
 ### P5 · Pass a current PS5 acceptance trial · awaiting a confirmed game target and acceptance criteria
