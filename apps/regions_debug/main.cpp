@@ -121,11 +121,9 @@ struct App {
     TranslationIdentity translation_revision_observation{};
     std::uint64_t translation_revision=0;
     std::string translation_last_confirmed;
-    // Normalized source text the current Turkish display is bound to: the
-    // text of the last ADMITTED submission (confirmed or automatic). A new
-    // OCR observation with different text clears the display in both modes;
-    // an identical observation leaves the display untouched.
-    std::string translation_bound_source;
+    // Normalized OCR text that led to the current translation. Keep it
+    // separate from the editable source used for the confirmed request.
+    std::string translation_bound_ocr_text;
     std::function<std::chrono::steady_clock::time_point()> translation_now=[] { return std::chrono::steady_clock::now(); };
     // Mirrored scheduler admission policy so ineligible automatic sources clear
     // the old Turkish instead of leaving a stale translation on screen.
@@ -243,7 +241,7 @@ struct App {
         publishing_source_text=false;
         translation_review_dirty=false; translation_published_sequence=0;
         translation_revision_started=false; translation_last_confirmed.clear();
-        translation_bound_source.clear();
+        translation_bound_ocr_text.clear();
         for(auto& t:thumbnails) t={};
         for(auto& t:live_thumbnails) t={};
         selection_preview=false; live_sampled=false; live_sequence=0;
@@ -347,7 +345,7 @@ struct App {
             translation->configure(config.session_id,pipeline.generation());
             translation_review_dirty=false;
             translation_revision_started=false; translation_last_confirmed.clear();
-            translation_bound_source.clear();
+            translation_bound_ocr_text.clear();
             // The English area becomes the review/correction editor; the
             // scheduler normalizes whatever the confirm action submits.
             for (auto control:source_text) if (control) SendMessageW(control,EM_SETREADONLY,FALSE,0);
@@ -404,7 +402,7 @@ struct App {
             // survives into the new scene. The display is empty, so nothing
             // stays bound to a source either.
             translation->advance_scene();
-            translation_bound_source.clear();
+            translation_bound_ocr_text.clear();
             sync_translation_text();
             message=L"Sahne s\u0131n\u0131r\u0131 i\u015flendi: onayl\u0131 ge\u00e7mi\u015f ve bekleyen \u00e7eviri temizlendi";
         }
@@ -754,7 +752,7 @@ struct App {
         translation_last_confirmed=std::move(normalized);
         translation_revision_observation=observation;
         translation_revision_started=true;
-        translation_bound_source=translation_last_confirmed;
+        translation_bound_ocr_text=std::move(normalized_raw);
         translation_review_dirty=false;
         // An accepted confirmation publishes the empty pending view that
         // instantly clears the previous Turkish (35f63a0).
@@ -791,21 +789,21 @@ struct App {
             if(translation->submit(observation)) {
                 std::string bound=result.text_utf8;
                 (void)normalize_source_text(bound);
-                translation_bound_source=std::move(bound);
+                translation_bound_ocr_text=std::move(bound);
             } else {
                 translation->clear_region();
-                translation_bound_source.clear();
+                translation_bound_ocr_text.clear();
             }
         } else {
             translation->clear_region();
-            translation_bound_source.clear();
+            translation_bound_ocr_text.clear();
         }
         sync_translation_text();
     }
     // A fresh region-0 OCR observation drives the Turkish display in BOTH
     // modes. Automatic mode admits or clears per the eligibility policy
-    // above. Manual mode tracks the normalized source the display is bound
-    // to: an observation with DIFFERENT text clears the old Turkish
+    // above. Manual mode compares raw OCR with the original observation
+    // behind the translation. A changed observation clears the old Turkish
     // immediately through the scheduler's trusted clear (cancelling pending
     // work, so a late reply for the old source is discarded before display),
     // while an observation IDENTICAL to the bound source does nothing at all.
@@ -814,10 +812,10 @@ struct App {
         if(translation_automatic) { consider_automatic_translation(result); return; }
         if(result.status!=OcrStatus::success) return;
         std::string source=result.text_utf8;
-        const bool identical=normalize_source_text(source) && source==translation_bound_source;
+        const bool identical=normalize_source_text(source) && source==translation_bound_ocr_text;
         if(identical) return;
         translation->clear_region();
-        translation_bound_source.clear();
+        translation_bound_ocr_text.clear();
         sync_translation_text();
     }
     // The Turkish area always re-reads region_state(): the pending view clears
@@ -2164,8 +2162,14 @@ void translation_ui_test(App& a) {
     const auto identical_calls=translation_calls();
     const auto identical_discards=a.translation->discarded_completions();
     script_translation(manual_third_turkish);
+    edit_review(L"The stars fade over the sleeping bay.");
     click_button(a.confirm_action,confirm_action_id);
     await_translation_started(identical_calls+1);
+    require(submitted_inputs().back().source_text=="The stars fade over the sleeping bay.",
+        "The provider did not receive the corrected source");
+    observe(9150,manual_third);
+    require(a.translation->region_state().phase==TranslationPhase::pending,
+        "Repeating raw OCR cancelled the pending corrected translation");
     release_translation();
     pump_until([&]{a.service_ocr(); const auto state=a.translation->region_state();
         return state.phase==TranslationPhase::terminal && state.status==TranslationStatus::success; });

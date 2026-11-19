@@ -56,10 +56,11 @@ The sequencing below lets product integration progress with deterministic fixtur
 
 - The viewer wiring landed in `a315838`: a TranslationScheduler beside the OCR scheduler with the same session/region-generation binding, separate multiline English/Turkish areas, review-then-confirm submission, an explicit Turkish opt-in for automatic admission (12-byte floor; stale or ineligible sources clear the old Turkish), launch-bound context display, invalidation on reselection/source loss/stop/close, and Turkish typed error copy while OCR stays usable.
 - Follow-up fixes separate consecutive confirmations on one observation by advancing `source_revision` per distinct normalized text (returning to the raw text is a new revision; an identical re-confirm uses the equivalence path; a rejected submission never reports confirmed), and clear the old Turkish in manual mode when the source changes, while identical new-frame text clears and requests nothing. The generated fixture asserts that A's late reply never appears after B and that a manual source change clears instantly with the late reply discarded.
+- Manual source changes are detected against the raw OCR behind the approved translation. The approved edit stays separate. The generated fixture checks that repeated raw OCR neither cancels the pending corrected translation nor clears its displayed result.
 - The launcher maps `-TranslationEngine none|simulated|deepl` onto the viewer's five DeepL flags with a config-derived interpreter and context and an offline fingerprint; `-ValidateOnly` checks prerequisites without a window, capture or API call. See [launcher contract](live-translation-launch.md).
 - Full CTest passes 101/101 in Debug and Release. Everything to date is generated/synthetic evidence: a live run with the real DeepL bridge requires a user-confirmed Chiaki game target, and live UI observations belong to P5's trial, not to this package's fixtures.
 
-- Remaining open items: a failed OCR read does not yet clear the Turkish display (both admission hooks react to successful observations; a one-line dispatcher change awaits a product decision), rejection messaging is one generic copy unless the core contract exposes typed rejection reasons, and no worker readiness handshake exists yet (the first request pays worker startup; P4 should separate warm-up from steady state). P4 owns the app-side timestamped event hook needed for end-to-end measurement.
+- A failed OCR read preserves a fresh Turkish result until its existing expiry. Confirm during the live trial whether that behavior is preferable to immediate clearing. Rejected submissions receive generic UI copy. P4 owns the app-side timestamped event hook and should separate worker warm-up from steady state. The worker has no readiness handshake.
 
 ### P4 · Accept Turkish quality and end-to-end responsiveness · open
 
@@ -69,7 +70,7 @@ The sequencing below lets product integration progress with deterministic fixtur
 - Measure host acquisition to OCR/translation/display, with startup, queue, OCR, provider and UI delivery separated. Report successful-display p50/p95/max and sample counts, dropped/expired/cancelled work, recognized and translated coverage, slow/short events, and whether Turkish appeared before each evaluated source disappeared. Validate on paced supplied video or an owned source through the same viewer path. Report timing origins accurately; host-local timestamps do not include unmeasured console/network delay.
 - Exit evidence is a reviewed Turkish sample set and a repeatable integrated timing report. Use it to agree the responsiveness target and supported setup with the user before claiming live readiness. Material meaning inversions, invented numbers, unresolved stale displays and unexplained missing display intervals are actionable defects. The repository currently has no agreed product-wide p95 target.
 
-### P5 · Pass a current PS5 acceptance trial · waiting for the integrated viewer and a confirmed game target
+### P5 · Pass a current PS5 acceptance trial · awaiting a confirmed game target and acceptance criteria
 
 **Owner.** The user confirms the actual Chiaki game window and reports TV/controller behavior. The integrator owns the trial and evidence. Earlier user-reported M0 footage or timing does not substitute for this trial.
 
@@ -87,8 +88,8 @@ The sequencing below lets product integration progress with deterministic fixtur
 
 ## Assignment order and release decision
 
-1. Assign P3 now against the implemented P2 interface. Keep P0 child measurements and P1 OCR quality work in parallel with distinct file ownership.
-2. P4 can begin language review in parallel and measures the integrated viewer after P3 lands. P6 starts its inventory in parallel and prepares a reproducible candidate for P5.
+1. Assign P4 to measure and review the integrated P3 viewer. Keep P0 child measurements and P1 OCR quality work in parallel with distinct file ownership.
+2. P6 starts its clean Windows setup work in parallel and prepares a reproducible candidate for P5.
 3. P5 validates the same candidate on PS5 when the target is available. P6 completes the clean setup, final build and release evidence. Track readiness at the integrated commit, not at individual branches.
 
 Assignment template for another model:
