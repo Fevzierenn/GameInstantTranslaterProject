@@ -1,3 +1,15 @@
+# Single-region live OCR/translation launcher (interactive user session).
+# Usage: powershell -NoProfile -File tools/start-live-ocr.ps1
+#     [-TargetProcessId <id>] [-TargetWindowHandle <hwnd>]
+#     [-OcrEngine tesseract|local] [-LocalProfile baseline|sensitive] [-LocalConfig <path>]
+#     [-TranslationEngine none|simulated|deepl] [-DeeplConfig <absolute private config>]
+#     [-ValidateOnly] [-PrintArguments]
+# -ValidateOnly checks prerequisites offline; no window, capture or API call.
+# -PrintArguments validates and prints the exact regions_debug engine argument
+# plan as JSON; it never reaches target detection or launch.
+# DeepL passes only the private config path to the viewer; the API key stays in
+# its ignored file and is never on a command line, in output or in tracked files.
+# See docs/live-translation-launch.md for the full launcher contract.
 [CmdletBinding()]
 param(
     [ValidateRange(1, 2147483647)][int]$TargetProcessId,
@@ -5,7 +17,10 @@ param(
     [ValidateSet("tesseract", "local")][string]$OcrEngine = "tesseract",
     [ValidateSet("baseline", "sensitive")][string]$LocalProfile = "baseline",
     [string]$LocalConfig,
-    [switch]$ValidateOnly
+    [ValidateSet("none", "simulated", "deepl")][string]$TranslationEngine = "none",
+    [string]$DeeplConfig,
+    [switch]$ValidateOnly,
+    [switch]$PrintArguments
 )
 
 $ErrorActionPreference = 'Stop'
@@ -14,6 +29,9 @@ if ($LocalProfile -ne 'baseline' -and $OcrEngine -ne 'local') {
 }
 if ($LocalProfile -ne 'baseline' -and $LocalConfig) {
     throw 'Choose LocalProfile or LocalConfig explicitly, not both.'
+}
+if ($DeeplConfig -and $TranslationEngine -ne 'deepl') {
+    throw 'DeeplConfig requires TranslationEngine deepl; no engine was substituted.'
 }
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $viewer = Join-Path $projectRoot 'build\release\regions_debug.exe'
@@ -47,6 +65,101 @@ if ($OcrEngine -eq 'local') {
     $requiredFiles += @($engine, (Join-Path $models 'eng.traineddata'))
     $engineArguments += @('--ocr-executable', ('"' + $engine + '"'), '--ocr-tessdata', ('"' + $models + '"'))
 }
+# Translation selection mirrors the OCR engine style: nothing is selected by
+# default, no fallback happens, and DeepL requires its private configuration.
+# Only the config path crosses into the viewer; the fingerprint below is
+# computed offline by the config's own interpreter importing the repository
+# worker, which never touches the network or the credential on this path.
+$deeplBootstrap = Join-Path $projectRoot 'tools\deepl_translation_worker.py'
+if ($TranslationEngine -eq 'simulated') {
+    $engineArguments += '--deepl-simulated'
+} elseif ($TranslationEngine -eq 'deepl') {
+    if (-not $DeeplConfig) {
+        $DeeplConfig = Join-Path $projectRoot 'build\translation-context\deepl.json'
+    }
+    if (-not (Test-Path -LiteralPath $DeeplConfig -PathType Leaf)) {
+        throw "DeepL configuration is missing: $DeeplConfig. Expected the private build\translation-context\deepl.json, or pass -DeeplConfig <absolute path>."
+    }
+    $deeplConfiguration = (Resolve-Path -LiteralPath $DeeplConfig).Path
+    if ($deeplConfiguration -notmatch '^[A-Za-z]:[\\/]') {
+        throw "DeepL configuration must resolve to an absolute local drive path; got '$deeplConfiguration'."
+    }
+    try {
+        $deeplRawConfig = Get-Content -LiteralPath $deeplConfiguration -Raw
+    } catch {
+        throw "DeepL configuration is not readable: $deeplConfiguration."
+    }
+    try {
+        $deeplCandidate = $deeplRawConfig | ConvertFrom-Json
+    } catch {
+        throw "DeepL configuration is not valid JSON: $deeplConfiguration."
+    }
+    foreach ($field in @('schema_version', 'python_executable', 'provider_kind', 'endpoint',
+        'model_type', 'key_file', 'developer_trial_confirmed')) {
+        if (-not ($deeplCandidate.PSObject.Properties.Name -contains $field)) {
+            throw "DeepL configuration is missing the '$field' field: $deeplConfiguration."
+        }
+    }
+    if (-not ($deeplCandidate.schema_version -is [int]) -or $deeplCandidate.schema_version -ne 1 -or
+        [string]$deeplCandidate.provider_kind -ne 'deepl') {
+        throw "DeepL configuration does not match the frozen schema (schema_version 1, provider_kind deepl): $deeplConfiguration."
+    }
+    $deeplContext = 'on'
+    if ($deeplCandidate.PSObject.Properties.Name -contains 'context') {
+        $deeplContext = [string]$deeplCandidate.context
+        if ($deeplContext -notin @('on', 'off')) {
+            throw "DeepL context must be 'on' or 'off'; the configuration has '$deeplContext': $deeplConfiguration."
+        }
+    }
+    $deeplPython = [string]$deeplCandidate.python_executable
+    if (-not $deeplPython -or $deeplPython -notmatch '^[A-Za-z]:[\\/]') {
+        throw "DeepL python_executable must be an absolute local path; the configuration has '$deeplPython'."
+    }
+    if (-not (Test-Path -LiteralPath $deeplPython -PathType Leaf)) {
+        throw "DeepL python_executable does not exist: $deeplPython."
+    }
+    if (-not (Test-Path -LiteralPath $deeplBootstrap -PathType Leaf)) {
+        throw "DeepL worker script is missing: $deeplBootstrap."
+    }
+    # Offline fingerprint query: the config's interpreter imports the worker
+    # module and prints the provider fingerprint. No network call occurs and
+    # the key file is never read; load_config enforces the frozen schema.
+    $deeplFingerprintQuery = 'import sys; sys.path.insert(0, sys.argv[1]); import deepl_translation_worker as worker; sys.stdout.write(worker.fingerprint(worker.load_config(sys.argv[2])))'
+    $deeplToolsDirectory = Join-Path $projectRoot 'tools'
+    $fingerprintOut = Join-Path ([System.IO.Path]::GetTempPath()) ("companion-deepl-fp-" + [Guid]::NewGuid().ToString('N') + '.out')
+    $fingerprintErr = Join-Path ([System.IO.Path]::GetTempPath()) ("companion-deepl-fp-" + [Guid]::NewGuid().ToString('N') + '.err')
+    $deeplFingerprint = ''
+    $deeplFailure = $null
+    $deeplQuery = $null
+    try {
+        $deeplQuery = Start-Process -FilePath $deeplPython `
+            -ArgumentList @('-c', ('"' + $deeplFingerprintQuery + '"'), ('"' + $deeplToolsDirectory + '"'),
+                ('"' + $deeplConfiguration + '"')) `
+            -NoNewWindow -Wait -PassThru -RedirectStandardOutput $fingerprintOut -RedirectStandardError $fingerprintErr
+        $fingerprintStdout = Get-Content -LiteralPath $fingerprintOut -Raw
+        if ($null -ne $fingerprintStdout) { $deeplFingerprint = $fingerprintStdout.Trim() }
+        if ($null -ne $deeplQuery -and $deeplQuery.ExitCode -ne 0) {
+            $fingerprintStderr = Get-Content -LiteralPath $fingerprintErr -Raw
+            if ($null -ne $fingerprintStderr) {
+                $deeplFailure = [regex]::Match($fingerprintStderr, 'ValueError: ([a-z_]+)').Groups[1].Value
+            }
+        }
+    } catch {
+        throw "The offline DeepL fingerprint query could not run with python_executable '$deeplPython'."
+    } finally {
+        Remove-Item -LiteralPath $fingerprintOut, $fingerprintErr -Force -ErrorAction SilentlyContinue
+    }
+    if ($null -eq $deeplQuery -or $deeplQuery.ExitCode -ne 0 -or -not $deeplFingerprint) {
+        $workerReason = if ($deeplFailure) { " The worker reported: $deeplFailure." } else { '' }
+        throw "The offline DeepL fingerprint query failed for $deeplConfiguration.$workerReason Check endpoint, model_type, key_file and developer_trial_confirmed against the frozen worker schema."
+    }
+    if ($deeplFingerprint -notmatch '^[0-9a-f]{64}$') {
+        throw "The offline DeepL fingerprint is malformed; expected 64 lowercase hex characters."
+    }
+    $engineArguments += @('--deepl-python', ('"' + $deeplPython + '"'), '--deepl-bootstrap',
+        ('"' + $deeplBootstrap + '"'), '--deepl-config', ('"' + $deeplConfiguration + '"'),
+        '--deepl-fingerprint', $deeplFingerprint, '--deepl-context', $deeplContext)
+}
 foreach ($required in $requiredFiles) {
     if (-not (Test-Path -LiteralPath $required -PathType Leaf)) {
         throw 'Existing viewer or OCR dependency is missing; nothing was installed or launched.'
@@ -55,6 +168,29 @@ foreach ($required in $requiredFiles) {
 if ($ValidateOnly) {
     Write-Output "Live OCR prerequisites: PASS ($OcrEngine). No process launched or game captured."
     if ($LocalProfile -eq 'sensitive') { Write-Output 'Experimental sensitive profile selected; live recognition quality is not accepted.' }
+    if ($TranslationEngine -eq 'simulated') {
+        Write-Output 'Simulated translation selected: scripted fake replies only, never real quality. No window opened or API called.'
+    } elseif ($TranslationEngine -eq 'deepl') {
+        Write-Output 'DeepL translation prerequisites: PASS. No window opened, capture started or API called.'
+        Write-Output "translation_provider=deepl context=$deeplContext fingerprint_prefix=$($deeplFingerprint.Substring(0,8)) offline_query=passed quality=unverified"
+    }
+    return
+}
+if ($PrintArguments) {
+    # Dry plan seam for offline checks: everything above was validated, and
+    # the exact engine arguments are printed as JSON. --pid/--hwnd are derived
+    # from the confirmed target at launch and never appear here.
+    $launchPlan = [ordered]@{
+        viewer = $viewer
+        ocr_engine = $OcrEngine
+        translation_engine = $TranslationEngine
+        engine_arguments = $engineArguments
+    }
+    if ($TranslationEngine -eq 'deepl') {
+        $launchPlan['translation_context'] = $deeplContext
+        $launchPlan['translation_fingerprint_prefix'] = $deeplFingerprint.Substring(0, 8)
+    }
+    $launchPlan | ConvertTo-Json | Write-Output
     return
 }
 
@@ -80,6 +216,11 @@ if ($TargetWindowHandle) { $launchArguments += @('--hwnd', [string]$TargetWindow
 # only; no experimental glyph mask, category filtering or central crop is used.
 $launchArguments += $engineArguments
 if ($LocalProfile -eq 'sensitive') { Write-Output 'Deneysel hassas OCR profili kullaniliyor; kucuk yazilarin tam okunmasi henuz dogrulanmadi.' }
+if ($TranslationEngine -eq 'simulated') {
+    Write-Output 'translation_provider=simulated synthetic_replies_only quality=unverified'
+} elseif ($TranslationEngine -eq 'deepl') {
+    Write-Output "translation_provider=deepl context=$deeplContext fingerprint_prefix=$($deeplFingerprint.Substring(0,8)) quality=unverified"
+}
 $logDirectory = Join-Path $projectRoot 'logs'
 New-Item -ItemType Directory -Path $logDirectory -Force | Out-Null
 $runId = [Guid]::NewGuid().ToString('N')
@@ -89,4 +230,10 @@ $viewerProcess = Start-Process -FilePath $viewer -ArgumentList $launchArguments 
     -RedirectStandardError (Join-Path $logDirectory "live-ocr-$runId.stderr.local.log") -PassThru
 Write-Output "Live OCR viewer requested (process $($viewerProcess.Id)); verify the window is visible."
 Write-Output 'Draw one complete text region directly on the game preview, then click OCR start. Draw again to replace it; R reselects.'
-Write-Output 'This viewer shows original English OCR only; Turkish translation is not integrated. Escape closes the viewer.'
+if ($TranslationEngine -eq 'none') {
+    Write-Output 'This viewer shows original English OCR only; no translation engine was requested. Escape closes the viewer.'
+} elseif ($TranslationEngine -eq 'simulated') {
+    Write-Output 'This viewer also shows scripted fake Turkish replies; simulated is a UI fixture, never real quality. Escape closes the viewer.'
+} else {
+    Write-Output 'Turkish translation is enabled through the private DeepL config; review the English, then submit it or enable the automatic opt-in. Escape closes the viewer.'
+}
