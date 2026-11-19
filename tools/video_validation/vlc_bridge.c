@@ -26,6 +26,7 @@ struct VideoDecoder {
         void (*)(void*, void*, void* const*), void (*)(void*, void*), void*);
     void (*set_format)(Player*, const char*, unsigned, unsigned, unsigned);
     int (*play)(Player*);
+    void (*set_paused)(Player*, int);
     int (*state)(Player*);
     int64_t (*time)(Player*);
     void (*stop)(Player*);
@@ -88,6 +89,7 @@ VideoDecoder* video_decoder_create(const wchar_t* dll_path, const char* media_pa
     LOAD(set_callbacks, "libvlc_video_set_callbacks");
     LOAD(set_format, "libvlc_video_set_format");
     LOAD(play, "libvlc_media_player_play");
+    LOAD(set_paused, "libvlc_media_player_set_pause");
     LOAD(state, "libvlc_media_player_get_state");
     LOAD(time, "libvlc_media_player_get_time");
     LOAD(stop, "libvlc_media_player_stop");
@@ -122,5 +124,6 @@ VideoDecoder* video_decoder_create(const wchar_t* dll_path, const char* media_pa
     return decoder;
 }
 int video_decoder_play(VideoDecoder* decoder) { return decoder->play(decoder->player); }
+void video_decoder_set_paused(VideoDecoder* decoder, int paused) { decoder->set_paused(decoder->player, paused); }
 int video_decoder_state(VideoDecoder* decoder) { return decoder->state(decoder->player); }
 int64_t video_decoder_approximate_time_ms(VideoDecoder* decoder) { return decoder->time(decoder->player); }

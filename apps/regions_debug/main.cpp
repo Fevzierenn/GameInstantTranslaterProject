@@ -3,6 +3,9 @@
 #endif
 #include "companion/region_pipeline.hpp"
 #include "companion/translation.hpp"
+#ifdef COMPANION_REGIONS_REPLAY
+#include "replay_source.hpp"
+#endif
 #include "companion/windows/window_capture_source.hpp"
 #ifdef COMPANION_REGIONS_OCR
 #include "companion/windows/tesseract_cli_provider.hpp"
@@ -265,6 +268,10 @@ struct App {
     std::chrono::steady_clock::time_point subtitle_sample_time{};
     WNDPROC original_action_procedure=nullptr;
     std::unique_ptr<companion::windows::WindowCaptureSource> source;
+#ifdef COMPANION_REGIONS_REPLAY
+    std::unique_ptr<ReplaySource> replay;
+#endif
+    bool replay_mode=false, replay_ended=false;
     RegionPipeline pipeline;
     FramePtr preview, frozen;
     RegionConfiguration config{};
@@ -385,12 +392,12 @@ struct App {
         live_diagnostic_started=false; live_sample_time={}; live_diagnostic_time={};
     }
     bool action_ready() const {
-        return !closing && !fatal_error && (!local_engine || local_readiness->load()==1) && displayed() && ((mode==Mode::content && config.content.width>0 && config.content.height>0)
+        return !closing && !fatal_error && !replay_ended && (!local_engine || local_readiness->load()==1) && displayed() && ((mode==Mode::content && config.content.width>0 && config.content.height>0)
             || (mode==Mode::regions && !config.regions.empty()));
     }
     bool primary_enabled() const {
         return single_selection && mode==Mode::running
-            ? displayed() && !closing && !fatal_error
+            ? displayed() && !closing && !fatal_error && !replay_ended
             : action_ready();
     }
     static void enable_control(HWND control, bool enabled) {
@@ -547,6 +554,9 @@ struct App {
     }
     void edit(bool content) {
         if(!preview) return;
+#ifdef COMPANION_REGIONS_REPLAY
+        if (replay && !replay_ended) replay->pause(true);
+#endif
         pipeline.reset(); clear_outputs(); frozen=preview; dragging=false; ReleaseCapture();
         mode=single_selection?Mode::regions:(content?Mode::content:Mode::regions);
         if(single_selection) { config.content={0,0,1,1}; frozen.reset(); }
@@ -581,6 +591,12 @@ struct App {
                 const auto& m=displayed()->metadata(); config.session_id=m.session_id; config.frame_width=m.width; config.frame_height=m.height;
                 pipeline.configure(config); run_events=0; frozen.reset(); mode=Mode::running;
                 configure_ocr();
+#ifdef COMPANION_REGIONS_REPLAY
+                if (replay) {
+                    (void)replay->take_latest();
+                    replay->start();
+                }
+#endif
                 message=L"\u0130zleme ba\u015flad\u0131. \u0130lk okuma bekleniyor.";
             }
         }
@@ -665,6 +681,24 @@ struct App {
         if (closing || fatal_error) return;
         bool preview_updated=false;
         if(demo) { accept(demo_frame(960,600,1,false)); preview_updated=true; }
+#ifdef COMPANION_REGIONS_REPLAY
+        else if (replay) {
+            replay->sync_transport();
+            if (!displayed() || mode==Mode::running) {
+                if (auto frame=replay->take_latest()) {
+                    if (!displayed()) replay->hold_preview();
+                    accept(std::move(frame));
+                    preview_updated=true;
+                }
+            }
+            if (!replay_ended && replay->finished()) {
+                replay_ended=true;
+                sync_action();
+                InvalidateRect(window,nullptr,FALSE);
+                std::cout << "replay_ended observations=" << observations << std::endl;
+            }
+        }
+#endif
         else if(source) {
             if(auto frame=source->take_latest()) { accept(std::move(frame)); preview_updated=true; }
             if(source->state()!=SourceState::running) { pipeline.reset(); clear_outputs(); frozen.reset(); preview.reset(); config={}; mode=Mode::content; const auto error = source->error_info(); message=L"G\u00f6r\u00fcnt\u00fc alma durdu: kategori="+std::to_wstring(static_cast<int>(error.category))+L" kod="+std::to_wstring(error.native_code)+L" a\u015fama="+std::to_wstring(error.native_stage); sync_action(); KillTimer(window,1); }
@@ -1085,6 +1119,9 @@ struct App {
         if(closing) return;
         closing=true; KillTimer(window,1); dragging=false; ReleaseCapture();
         if(source) source->stop();
+#ifdef COMPANION_REGIONS_REPLAY
+        replay.reset();
+#endif
         pipeline.reset(); clear_outputs(); sync_action();
         if(ocr) ocr->request_shutdown();
         if(translation) translation->request_shutdown();
@@ -1174,11 +1211,12 @@ struct App {
         solid(dc,{0,71,client.right,72},ui_border);
         solid(dc,{24,20,28,52},ui_accent);
         draw_label(dc,{40,12,right-150,60},L"Oyun \u00c7eviri Yard\u0131mc\u0131s\u0131",ui_title,ui_text);
-        draw_label(dc,{right-144,20,right,52},demo ? L"Demo" :
+        draw_label(dc,{right-144,20,right,52},replay_mode ? L"Kay\u0131tl\u0131 video" : demo ? L"Demo" :
             translation_simulated ? L"Chiaki \u00b7 Sim\u00fclasyon" : L"Chiaki \u00b7 Canl\u0131",
             ui_label,ui_accent,DT_RIGHT);
         draw_label(dc,{24,79,layout.automatic.left-12,105},L"Oyun \u00f6nizlemesi",ui_heading,ui_text);
         const auto hint=fatal_error ? fatal_error : closing ? L"Kapat\u0131l\u0131yor\u2026" :
+            replay_ended ? (displayed() ? L"Video kesiti tamamland\u0131." : L"Video g\u00f6r\u00fcnt\u00fcs\u00fc a\u00e7\u0131lamad\u0131.") :
             local_engine && presented_readiness==0 ? L"Okuma motoru haz\u0131rlan\u0131yor\u2026" :
             local_engine && presented_readiness==2 ? L"Okuma motoru ba\u015flat\u0131lamad\u0131." :
             !displayed() && mode==Mode::content ? L"G\u00f6r\u00fcnt\u00fc kesildi." :
@@ -2753,6 +2791,8 @@ int main(int argc,char** argv) {
         if(!wide_values || wide_count!=argc) throw std::runtime_error("Command line parsing failed");
         std::filesystem::path ocr_executable,ocr_tessdata,local_python,local_bootstrap,local_config;
         std::filesystem::path deepl_python,deepl_bootstrap,deepl_config;
+        std::filesystem::path replay_media,replay_library;
+        std::optional<unsigned> replay_start,replay_seconds;
         std::string deepl_fingerprint;
         bool deepl_simulated=false,deepl_context_on=true,deepl_context_selected=false;
         bool measure_translation=false;
@@ -2762,6 +2802,8 @@ int main(int argc,char** argv) {
             const std::string_view f=argv[i];
             if(f=="--help" && argc==2) {
                 std::cout<<"regions_debug --demo | --pid <chiaki.exe PID> [--hwnd <decimal HWND>] | --self-test --run\n"
+                    "Saved video (replay-enabled build): --replay <absolute-video> --replay-vlc <absolute-libvlc.dll> "
+                    "[--replay-start <seconds>] [--replay-seconds <1..60>].\n"
                     "Generated real-engine UI check: --demo-ocr-test --run with both OCR paths. Optional subtitle flags; no capture.\n"
                     "Local OCR: --ocr-local-python <base-python> --ocr-local-bootstrap <frozen-bootstrap> --ocr-local-config <frozen-config>\n"
                     "Optional OCR: --ocr-executable <absolute-local-exe> --ocr-tessdata <absolute-local-directory>\n"
@@ -2779,6 +2821,23 @@ int main(int argc,char** argv) {
                 return 0;
             }
             if(f=="--demo"&&!demo) demo=true;
+            else if (f=="--replay" || f=="--replay-vlc") {
+                auto& path=f=="--replay" ? replay_media : replay_library;
+                if (++i>=argc || !path.empty() || !*wide_values[i])
+                    throw std::invalid_argument("Missing or repeated video replay path");
+                path=wide_values[i];
+            }
+            else if (f=="--replay-start" || f=="--replay-seconds") {
+                auto& option=f=="--replay-start" ? replay_start : replay_seconds;
+                if (++i>=argc || option) throw std::invalid_argument("Missing or repeated video replay interval");
+                const std::string_view value=argv[i];
+                unsigned number=0;
+                const auto parsed=std::from_chars(value.data(),value.data()+value.size(),number);
+                if (parsed.ec!=std::errc{} || parsed.ptr!=value.data()+value.size() ||
+                    (f=="--replay-start" ? number>86400 : number==0 || number>60))
+                    throw std::invalid_argument("Invalid video replay interval");
+                option=number;
+            }
             else if(f=="--self-test"&&!self) self=true;
             else if(f=="--demo-ocr-test"&&!engine_test) engine_test=true;
             else if(f=="--run"&&!run) run=true;
@@ -2874,6 +2933,18 @@ int main(int argc,char** argv) {
             return path.is_absolute() && value.size()>=3 && value[1]==L':' &&
                 ((value[0]>=L'A' && value[0]<=L'Z') || (value[0]>=L'a' && value[0]<=L'z')) && (value[2]==L'\\' || value[2]==L'/');
         };
+        const bool replay_requested=!replay_media.empty() || !replay_library.empty() || replay_start || replay_seconds;
+        if (replay_requested) {
+#ifndef COMPANION_REGIONS_REPLAY
+            throw std::invalid_argument("Video replay is disabled in this build");
+#else
+            if (demo || pid || hwnd || self || engine_test || run)
+                throw std::invalid_argument("Video replay cannot combine with other source modes");
+            if (!absolute_local(replay_media) || !absolute_local(replay_library) ||
+                !std::filesystem::is_regular_file(replay_media) || !std::filesystem::is_regular_file(replay_library))
+                throw std::invalid_argument("Video replay requires an existing absolute local video and VLC library");
+#endif
+        }
         if(!ocr_executable.empty() && (!absolute_local(ocr_executable) || !absolute_local(ocr_tessdata)))
             throw std::invalid_argument("OCR paths must be absolute local paths");
         if(local_requested && (!absolute_local(local_python) || !absolute_local(local_bootstrap) || !absolute_local(local_config)))
@@ -2911,7 +2982,7 @@ int main(int argc,char** argv) {
 #endif
         }
         if(self && !ocr_executable.empty()) throw std::invalid_argument("Self-test uses a fake provider; real engine paths are not accepted");
-        if((self||engine_test)!=run || (self&&engine_test) || ((self||engine_test)&&(demo||pid||hwnd)) || (demo&&(pid||hwnd)) || (!demo&&!self&&!engine_test&&!pid) || (hwnd&&!pid))throw std::invalid_argument("Use --demo, explicit --pid [--hwnd], or --self-test --run");
+        if((self||engine_test)!=run || (self&&engine_test) || ((self||engine_test)&&(demo||pid||hwnd)) || (demo&&(pid||hwnd)) || (!replay_requested&&!demo&&!self&&!engine_test&&!pid) || (hwnd&&!pid))throw std::invalid_argument("Use --demo, explicit --pid [--hwnd], or --self-test --run");
         if(engine_test && ocr_executable.empty()) throw std::invalid_argument("Generated engine UI test requires both explicit OCR paths");
         if(subtitle_mode && ocr_executable.empty() && !local_requested) throw std::invalid_argument("Subtitle mode requires both explicit OCR paths");
         if (measure_translation && !self && (engine_test || (!deepl_requested && !deepl_simulated) ||
@@ -2985,7 +3056,14 @@ int main(int argc,char** argv) {
                 std::cout<<"translation_provider=simulated synthetic_replies_only quality=unverified"<<std::endl;
             }
         }
-        if(!app.demo){const auto target=verify_target(pid,hwnd);runtime.result=RoInitialize(RO_INIT_MULTITHREADED);if(FAILED(runtime.result))throw std::runtime_error("WinRT initialization failed");app.source=std::make_unique<companion::windows::WindowCaptureSource>(reinterpret_cast<std::uintptr_t>(target),companion::windows::CaptureBounds{},pid);app.source->start();}
+#ifdef COMPANION_REGIONS_REPLAY
+        if (replay_requested) {
+            app.replay=std::make_unique<ReplaySource>(replay_library,replay_media,replay_start.value_or(0),replay_seconds.value_or(45));
+            app.replay_mode=true;
+            std::cout << "source=saved_video timestamps=host_decoder_callback audio=off\n";
+        }
+#endif
+        if(!app.demo && !app.replay_mode){const auto target=verify_target(pid,hwnd);runtime.result=RoInitialize(RO_INIT_MULTITHREADED);if(FAILED(runtime.result))throw std::runtime_error("WinRT initialization failed");app.source=std::make_unique<companion::windows::WindowCaptureSource>(reinterpret_cast<std::uintptr_t>(target),companion::windows::CaptureBounds{},pid);app.source->start();}
         WNDCLASSW wc{};wc.lpfnWndProc=procedure;wc.hInstance=GetModuleHandleW(nullptr);wc.lpszClassName=L"CompanionRegionsDebugM3";wc.hCursor=LoadCursorW(nullptr,MAKEINTRESOURCEW(32515));if(!RegisterClassW(&wc))throw std::runtime_error("Window class registration failed");
         if(!CreateWindowW(wc.lpszClassName,L"Oyun \u00c7eviri Yard\u0131mc\u0131s\u0131",WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,CW_USEDEFAULT,CW_USEDEFAULT,1080,850,nullptr,nullptr,wc.hInstance,&app))throw std::runtime_error("Window creation failed");
         ShowWindow(app.window,SW_SHOW);UpdateWindow(app.window);
@@ -2995,7 +3073,7 @@ int main(int argc,char** argv) {
         if(!SetTimer(app.window,1,demo?100:30,nullptr))throw std::runtime_error("Timer creation failed");
         MSG msg{};int status;while((status=GetMessageW(&msg,nullptr,0,0))>0){TranslateMessage(&msg);DispatchMessageW(&msg);}if(status<0)throw std::runtime_error("Message loop failed");
         if (app.viewer_timing) {
-            const auto scope = demo
+            const auto scope = app.replay_mode ? (deepl_simulated ? "saved_video_simulated_translation" : "saved_video_deepl") : demo
                 ? (deepl_simulated ? "generated_source_simulated_translation" : "generated_source_deepl")
                 : (deepl_simulated ? "game_capture_simulated_translation" : "game_capture_deepl");
             app.viewer_timing->print(std::cout,scope,app.translation->discarded_completions());

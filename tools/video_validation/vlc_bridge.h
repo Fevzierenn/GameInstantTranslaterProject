@@ -16,6 +16,7 @@ VideoDecoder* video_decoder_create(const wchar_t* dll_path, const char* media_pa
     unsigned width, unsigned height, double start_seconds, double seconds,
     VideoFrameCallback callback, void* context);
 int video_decoder_play(VideoDecoder* decoder);
+void video_decoder_set_paused(VideoDecoder* decoder, int paused);
 int video_decoder_state(VideoDecoder* decoder);
 int64_t video_decoder_approximate_time_ms(VideoDecoder* decoder);
 void video_decoder_destroy(VideoDecoder* decoder);
