@@ -209,6 +209,11 @@ struct LocalOcrProvider::State {
         if(std::chrono::steady_clock::now()>=deadline) {failure=OcrStatus::timeout;return false;}
         if(!local_absolute_path(options.python_executable) || !local_absolute_path(options.bootstrap) ||
            !local_absolute_path(options.configuration)) return false;
+        // Isolate imports from ambient caches before the frozen bootstrap
+        // starts. The prefix must be absent and -B keeps it that way.
+        const auto bytecode_prefix=options.bootstrap.parent_path()/L".local-ocr-unused-bytecode";
+        if (GetFileAttributesW(bytecode_prefix.c_str())!=INVALID_FILE_ATTRIBUTES ||
+            GetLastError()!=ERROR_FILE_NOT_FOUND) return false;
         if(!make_pipe(input,true) || !make_pipe(output,false)) return false;
         SECURITY_ATTRIBUTES security{sizeof(security),nullptr,TRUE};
         diagnostic.reset(CreateFileW(L"NUL",GENERIC_WRITE,FILE_SHARE_READ|FILE_SHARE_WRITE,&security,OPEN_EXISTING,0,nullptr));
@@ -226,7 +231,8 @@ struct LocalOcrProvider::State {
         startup.StartupInfo.wShowWindow=SW_HIDE;
         startup.StartupInfo.hStdInput=inherited[0];startup.StartupInfo.hStdOutput=inherited[1];startup.StartupInfo.hStdError=inherited[2];
         startup.lpAttributeList=attributes.list;
-        auto command=quote(options.python_executable.native())+L" -I -S "+quote(options.bootstrap.native())+
+        auto command=quote(options.python_executable.native())+L" -I -S -B -X "+
+            quote(L"pycache_prefix="+bytecode_prefix.native())+L" "+quote(options.bootstrap.native())+
             L" --config "+quote(options.configuration.native())+L" worker --config "+quote(options.configuration.native())+
             L" --index 0 --deadline 0 --serve";
         PROCESS_INFORMATION created{};

@@ -27,9 +27,19 @@ int main() {
     int count=0;auto raw=CommandLineToArgvW(GetCommandLineW(),&count);
     if(!raw) return 1;
     std::filesystem::path config;
-    for(int i=1;i+1<count;++i) if(std::wstring(raw[i])==L"--config") config=raw[i+1];
+    bool no_bytecode=false;
+    std::wstring cache_flag;
+    for(int i=1;i+1<count;++i) {
+        const std::wstring flag=raw[i];
+        if(flag==L"--config") config=raw[i+1];
+        if(flag==L"-B") no_bytecode=true;
+        if(flag==L"-X") cache_flag=raw[i+1];
+    }
     LocalFree(raw);
     if(config.empty()) return 1;
+    const auto prefix=config.parent_path()/L".local-ocr-unused-bytecode";
+    if(!no_bytecode || cache_flag!=L"pycache_prefix="+prefix.native() ||
+        std::filesystem::exists(prefix)) return 1;
     const auto mode=config.stem().string();
     auto pid=config;pid.replace_extension(".pid");std::ofstream(pid)<<GetCurrentProcessId();
     if(mode=="early_exit") return 0;
