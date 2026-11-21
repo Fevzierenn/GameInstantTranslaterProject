@@ -136,8 +136,36 @@ cover isolated verification work. Existing worker code and configurations
 stay authoritative. Detailed timings are in ignored
 `build/replay-p4-reference-20261121/`.
 
-Build a separately frozen candidate for two-thread verification. Preserve
-the existing trust checks, wait for their successful completion before
-inference, and compare the integrated latency and fidelity with the same
-fixtures. Live readiness requires the PS5 trial and source-to-control
+### Separately frozen candidate
+
+A private frozen variant checks the same module origins and cached files
+in two lanes, joins the worker thread, and propagates the first failure in
+input order. The original bootstrap, backend, inventories and model bytes
+are unchanged. Six synthetic cases matched the original verifier, covering
+valid files, missing inventory entries, changed source or cache files and
+multiple failures. The native Release fidelity run matched all 19 scored
+references from 24 saved crops, with five partial cases unscored, no
+failures and no retained images.
+
+In sequential Release measurement runs on those 24 crops, native request
+p50 fell from 1.469 s to 1.222 s and p95 from 1.751 s to 1.505 s, with no
+failures or restarts. In one matched 22-second paced GTA replay per variant,
+both reached the Windows translation control five times with the simulated
+provider. Uncached host-frame-to-control p50 fell from 2.066 s (four writes)
+to 1.616 s (five writes). The event sets differ because their OCR request
+timing differs. Neither run registered trace drops or discarded
+completions. These runs do not score source visibility or real provider
+latency. The experimental artifacts are ignored and the defaults are
+unchanged. Live readiness requires the PS5 trial and source-to-control
 timing against an agreed target.
+
+The same comparison was repeated in reverse order on a 22-second RDR2
+clip delivered from a 4K source. Serial produced no writes and eleven
+expired OCR results across two runs. The candidate produced one and two
+writes respectively, with no expired results; those three control writes
+took 2.49–3.03 s. The ROI included a clipped, recurring watermark and
+short-text eligibility differed across observations. This is repeatable
+delivery evidence for the variant, with no source-to-control coverage
+claim. A separate title-only crop test exposed the same narrow-region
+recognition gap in both, and adding measured black padding recovered all
+four references in both. [Source observations](video-validation-plan.md#second-clip-check)

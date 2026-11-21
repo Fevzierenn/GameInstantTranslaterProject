@@ -47,6 +47,16 @@ The replay adapter copies decoder callbacks into one latest-frame slot. Acquisit
 
 For an explicit unattended smoke test, add `--replay-check <x,y,width,height>` in 1080p pixels and `--measure-translation` with the usual OCR and translation provider flags. The check waits for OCR readiness, starts playback with automatic translation in the supplied area, and closes at the end. It requires at least one successful Turkish control write. Use repository-provided media and explicitly selected providers for this check.
 
+When reproducing the launcher’s selected-region flow by invoking `regions_debug` directly, include `--ocr-subtitle-mode` with the selected OCR provider flags. This selects the launcher’s latest-candidate admission policy; its name does not narrow the OCR pixels or classify the text in the selected area. The native viewer’s default stable admission produced no OCR polls on the 22-second comparison clip. Check the printed admission mode before comparing runs.
+
+```powershell
+# Supply absolute paths for the media, VLC DLL, and frozen OCR worker inputs.
+.\build\release\regions_debug.exe --replay $video --replay-vlc $vlc `
+    --replay-start 25 --replay-seconds 22 --replay-check '28,980,1864,96' `
+    --measure-translation --deepl-simulated --ocr-subtitle-mode `
+    --ocr-local-python $python --ocr-local-bootstrap $bootstrap --ocr-local-config $config
+```
+
 ### First annotated replay pilot
 
 The pilot covers the GTA clip from 25.000 through 35.000 s in 250 ms steps. OpenCV decoded consecutive frames and verified the 60 fps presentation index before each selected sample. The reference region is `28,980,1864,96` in 1920×1080 coordinates. Visual review of the 41 sampled strips found three readable lines across 17 samples and no readable text in the remaining 24 samples. Appearance and disappearance lie within adjacent sample bounds. The first item was already visible at 25.000 s. Shorter changes between samples and unreadable text remain unscored.
@@ -56,3 +66,11 @@ The frozen native engine was checked on one visible sample per item and three vi
 Two exact short reads are 8 bytes each and fall below the current 12-byte automatic translation floor. The maximum sampled visible duration for the three items is 2.00 s within the pilot. A hypothetical publication at the earliest possible onset plus the shortest previously observed uncached host-to-control delay of 2.23 s would be late for all three. That scenario uses separate source and runtime evidence. The logs have no verified common clock for ground-truth visibility and individual control writes, so the actual late and missed counts remain unscored.
 
 The earlier local translation archive contains at least one exact English match for each of the three visible lines. A manual review found that their recorded Turkish outputs preserve the meaning in this scene. This review covers three saved pairs independently of the current paced OCR path. Local reference images, raw ground truth and run traces are in ignored `build/replay-p4-reference-20261121/`.
+
+### Second clip check
+
+An independent visual check of 11 RDR2 sample frames from 12–32 s used 1080p area-downscaled crops from the 4K source. The original selection included a clipped watermark. The game title was visible at 20 and 22 s. The 460×46 title-only selection excluded the watermark geometrically: its two blank frames read empty, and both variants returned empty on both visible title frames. The replay smoke test only verifies control writes, so a passing replay does not resolve this miss.
+
+Adding 20 zero-valued rows above the same 460×46 pixels yielded 4/4 exact in each variant, including both blanks. The synthetic rows matched the natural black area above the crop byte for byte in these four frames. A separate six-case check at height 66 and widths 460, 920 and 1864 also matched all references in the candidate. This identifies a narrow-region geometry sensitivity with an offline mitigation. Live behavior and fidelity on other narrow regions still need evaluation before adopting a padding transform, with coordinates mapped back to the original selected region.
+
+The paced check used the original `28,980,1864,96` selection and scripted translation on both variants, reversing run order on repeat. Both serial runs failed the delivery check; the candidate passed both. Of twelve serial OCR polls, eleven expired and one nonempty, unscored result was too short for automatic translation. Both candidate runs yielded eight nonempty polls with no OCR errors, producing one and two writes. No trace drops occurred. This comparison leaves both overall source coverage and real provider behavior open.

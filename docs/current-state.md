@@ -1,6 +1,6 @@
 # Session Handoff
 
-Updated: 2026-11-21. Turkish conversation; English engineering files. A standalone OpenCode review completed with explicit routing to `opencode-go/glm-5.3` for the P4 timing design.
+Updated: 2026-11-21. Turkish conversation; English engineering files. Explicit standalone routing to `opencode-go/glm-5.3` returned five synthetic implementation drafts. Integration and saved-media verification ran locally.
 
 ## Current Task and Live State
 
@@ -52,9 +52,9 @@ The completed 45-second interactive replay observed 674 frames and 24 OCR polls,
 
 P4 report and pilot: `tools/replay_timing_report.py` reproduces the 45-second trace and accepts UTF-8 and BOM-marked UTF-16. Uncached submit-to-poll p50 was 216 ms for 12 matched requests in that trace. The first 10-second visual pilot has 41 samples and three readable intervals. The 6-case baseline fixture scored 5 exact and sensitive scored 6. The combined sensitive run scored 19/19 exact across 24 cases, with five partial references unscored. A 22-second sensitive replay with simulated replies passed with five control writes. The 12-byte automatic floor excludes the exact 8-byte short reads. The archived three clean-source translations passed a limited meaning review. Both full CTest presets passed 108/108. [Pilot limits](video-validation-plan.md#first-annotated-replay-pilot).
 
-P0 verification probe: the child profiler identified loaded-module verification as the dominant work on the pilot. Replaying all 567 observed module-file checks with the same verification function took 830 ms serial and 578 ms with two threads, medians across four alternating runs. Changed and unlisted test files were rejected in both modes. This is an isolated candidate measurement. [Method and limits](native-latency-measurement.md#remaining-work).
+P0 verification candidate: a separately frozen two-thread bootstrap passed six paired origin tests and scored 19/19 on 24 saved crops. Native request p50 fell from 1.469 s to 1.222 s, and uncached host-frame-to-control p50 from 2.066 s to 1.616 s in paired 22-second GTA replays with scripted provider replies. Both runs wrote five results, with zero trace drops or discarded completions. The RDR2 candidate delivered results in both run orders; serial expired eleven OCR results and delivered none. Both variants missed the game title in the narrow ROI and matched 4/4 after the same selected pixels were padded with 20 black rows. The experimental variant is private and the runtime defaults are unchanged. [Method and limits](native-latency-measurement.md#separately-frozen-candidate).
 
-NEXT: prepare a separately frozen two-thread verification candidate and measure the full replay before considering promotion. In parallel, bind verified media time to host delivery and extend visual annotations to the full clip. Evaluate short-text admission against that evidence, then complete Windows visual acceptance and P6 reproducibility. P5 requires a confirmed Chiaki game target. See the [release backlog](roadmap.md#assignment-order-and-release-decision).
+NEXT: test a bounded narrow-ROI padding transform on independent text and blank cases. Bind verified media time to host delivery and extend visual annotations to the full clip. Evaluate short-text admission against that evidence and validate release packaging for the verification candidate before considering promotion. Windows visual acceptance and P6 reproducibility remain open. P5 requires a confirmed Chiaki game target. See the [release backlog](roadmap.md#assignment-order-and-release-decision).
 
 ## Implemented Runtime
 
