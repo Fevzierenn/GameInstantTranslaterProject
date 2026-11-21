@@ -75,6 +75,14 @@ The `viewer_timing_v1` CSV rows contain only event names, local numerical identi
 
 The scope line labels the fixture, generated source or game path and tells whether replies are simulated. Keep cached results separate in provider-related comparisons. Repeated identical submissions can share an identity, so use per-submit intervals only where the attribution is unambiguous. The discarded completion count is aggregate. Replaced pending requests, successful results that produce no visible write, and frames without an OCR completion require additional coverage accounting. Display writes are UI handoffs. Panel paint, monitor presentation, worker-ready times and console/network delay are outside these intervals. The viewer buffers up to 16,384 events. A nonzero dropped count indicates an incomplete trace.
 
+Summarize one closed run at a time with the offline `tools/replay_timing_report.py`:
+
+```powershell
+python tools/replay_timing_report.py <viewer-stdout-log>
+```
+
+The JSON separates empty OCR, failures, eligibility skips, accepted submissions, completion statuses and control writes. It reports nearest-rank timing in microseconds for cached and noncached outcomes. Submit-to-poll timing uses identities with exactly one accepted submit and one completion sharing an acquisition timestamp. Ambiguous, unmatched and reversed pairs and conflicting acquisition timestamps remain explicit. Missing footer counters stay unknown, and a trace with drops reports `complete: false`. Source coverage and meaning require independent annotations.
+
 ## Tests
 
 `tests/start_live_ocr_tests.py` (offline only: no window, no capture, no network, no real key) covers the OCR-only default/explicit-none output, the local-engine output, simulated validation, DeepL validation with a synthetic temp config (context on and off, fingerprint verified against the real worker logic imported in-process), the wrong-configuration errors (missing config, invalid JSON, missing/relative/absent python path, bad context value, fingerprint query failure with the allowlisted worker reason), the exact five-flag argument mapping, and that the OCR-only argument plan is unchanged. Cases needing the built viewer or pinned Tesseract files skip with an explicit reason when those private artifacts are absent; the wrong-configuration cases need no artifacts and always run.
