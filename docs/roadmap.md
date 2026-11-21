@@ -1,6 +1,6 @@
 ﻿# Windows PS5 Translation Delivery Roadmap
 
-Updated 2026-11-20. Start with [current state](current-state.md). This is the active backlog for the first supported Windows release. Historical plans and experiment reports remain evidence for their own scope.
+Updated 2026-11-21. Start with [current state](current-state.md). This is the active backlog for the first supported Windows release. Historical plans and experiment reports remain evidence for their own scope.
 
 ## Product requirements
 
@@ -17,9 +17,9 @@ Updated 2026-11-20. Start with [current state](current-state.md). This is the ac
 | --- | --- | --- |
 | Capture and gameplay | Historical user-reported 30+ minute TV/controller pass. A separate five-second capture obtained 245 window frames and a 1080p PNG. The single-region viewer has shown a Chiaki preview and English OCR. See [M0](m0-status.md), [M2](m2-verification.md) and [UI verification](ocr-ui-verification.md). | A current trial with OCR and Turkish enabled, recovery and explicit target selection in the supported setup. |
 | Region and OCR | The frozen 27-selection saved-video audit found 18/28 judged items exact and 14/15 completely referenced regions exact for both local profiles. Neither emitted text on the four verified blanks. See the [selected-region audit](ocr-region-reference-audit.md). | Six judged items were missed and other items differed. Small/stylized text and layout fidelity remain open. Baseline local OCR is the proposal for further evaluation. The launcher still defaults to Tesseract. |
-| Translation | The native viewer displays Turkish beside English. Its generated fixture covers admission and recovery. The DeepL bridge passed two real API requests with synthetic sources. The three-video batch produced 3,498 translated intervals. See [current state](current-state.md) and the [video report](video-ocr-report.md). | Visually accept the viewer, review Turkish meaning and measure end-to-end timing. Verify the integrated DeepL game flow on a confirmed target. |
-| Performance | The saved 18-case region corpus ran four times in native Release with 72 successes. Total warm p50 was 2.19 s and p95 was 2.57 s. Almost all elapsed time was spent waiting for the OCR child. See [stage measurements](native-latency-measurement.md). | Separate child integrity and inference stages before optimization. Then measure host acquisition to Turkish display with the integrated viewer. |
-| Verification and delivery | Component tests and their evidence scope are recorded in [current state](current-state.md). | Full build and tests of the final integrated commit, a clean-user setup trial, a verified supported dependency set and release instructions. |
+| Translation | The native viewer displays Turkish beside English. Its generated fixture covers admission and recovery. The 45-second interactive saved-media replay delivered 12 Turkish panel writes. The earlier three-video batch produced 3,498 translated intervals. See [current state](current-state.md) and the [video report](video-ocr-report.md). | Visually accept the viewer, review Turkish meaning, and verify the integrated DeepL game flow on a confirmed target. |
+| Performance | In the interactive saved-media run, host-frame-to-control p50 was 2.34 s and p95 was 2.94 s across 12 writes. In the native 18-case corpus, warm OCR p50 was 2.19 s across 72 requests. See [stage measurements](native-latency-measurement.md). | Compare timing with annotated source visibility. Separate worker startup, queue, inference and provider time before deciding what to optimize. |
+| Verification and delivery | Full Debug and Release CTest runs passed 107/107 after the replay and startup fixes. See [current state](current-state.md). | Full build and tests of the final release candidate, a clean-user setup trial, a verified supported dependency set and release instructions. |
 
 ## Work packages and ownership
 
@@ -96,9 +96,10 @@ The sequencing below lets product integration progress with deterministic fixtur
 
 ## Assignment order and release decision
 
-1. Complete P3 visual acceptance and begin P4 clean-source review and integrated timing. Keep P0 child measurements and P1 OCR quality work in parallel with distinct file ownership.
-2. P6 starts its clean Windows setup work in parallel and prepares a reproducible candidate for P5.
-3. P5 validates the same candidate on PS5 when the target is available. P6 completes the clean setup, final build and release evidence. Track readiness at the integrated commit, not at individual branches.
+1. **Make P4 repeatable.** Convert one saved replay trace into a local report with typed outcome counts, cache splits, and nearest-rank timing. Cover truncated traces, repeated request identity, suppressed replies and short-text skips with generated tests. Reconcile the report against the recorded 45-second sample before using it for comparisons.
+2. **Measure the missing denominator.** Annotate the visible text and onset/end times in that same clip, including readable content beyond dialogue within the selected area. Record exact or altered text, missed items and results that arrived before disappearance. Run a clean-English Turkish review independently to isolate provider meaning errors from OCR errors.
+3. **Fix the largest observed loss.** Use P0 stage measurements to investigate time spent inside the OCR child. Use P1 references to protect small/stylized text and punctuation while improving speed or recall. Re-run the same clip and a reserved clip with consistent settings. Keep source fidelity, lateness and recovery as separate gates.
+4. **Accept the Windows viewer and setup.** Finish P3 scaling and native controls, then verify the P6 Release build on a clean Windows profile. Prepare the same build for the P5 trial on a confirmed Chiaki game target and validate translation, reconnect behavior and TV/controller continuity.
 
 Assignment template for another model:
 
