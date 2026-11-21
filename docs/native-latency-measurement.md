@@ -105,9 +105,39 @@ changed. Do not regenerate the canonical profile or configuration.
 
 ## Remaining Work
 
-Optimization effort should target child-side model processing (detector
-and recognizer execution), not native plumbing. Real-time readiness
-requires live capture-to-display measurement against an agreed target
-after a confirmed game target, plus connected translation/display
-stages. Small/stylized text recall remains the open fidelity gap; this
-measurement does not address it.
+The original parent-side measurement locates the delay inside the child.
+It includes model execution and integrity checks within the same wait.
+
+The 2026-11-21 follow-up used the existing child timing fields on six
+annotated 1864×96 saved ROI images with the sensitive profile. The five
+warm requests had a 1,834 ms median total and a 1,787 ms median for
+import and configuration work. The detector median was 37 ms and the
+model-load median was zero. The warm import and configuration stage
+includes frozen configuration, model and process-origin verification.
+The individual stage medians are descriptive and do not add to a route
+median. This evidence covers the saved pilot only. [Pilot scope](video-validation-plan.md#first-annotated-replay-pilot)
+
+The follow-up profiler attributed 10.18 s of inclusive cumulative work to
+module-origin verification across the six-case batch, including startup.
+The verified-file helper performed 4,343 calls. Native-module verification
+took 2.50 s cumulative and configuration loading and verification took
+0.43 s cumulative. These profiler values overlap through callers and
+callees.
+
+A read-only diagnostic repeated all 567 observed module-file checks from
+one warm scan, including repeated paths. The production verification
+function and expected digests stayed the same. Four alternating runs
+gave medians of 830 ms serial and 578 ms using two threads. Synthetic
+negative checks rejected changed and unlisted files in both modes. A
+separate 208-file digest probe found 382 ms median with allocated reads,
+326 ms with a reusable per-file buffer and 253 ms with parallel allocated
+reads, with matching full SHA-256 results in every pass. The measurements
+cover isolated verification work. Existing worker code and configurations
+stay authoritative. Detailed timings are in ignored
+`build/replay-p4-reference-20261121/`.
+
+Build a separately frozen candidate for two-thread verification. Preserve
+the existing trust checks, wait for their successful completion before
+inference, and compare the integrated latency and fidelity with the same
+fixtures. Live readiness requires the PS5 trial and source-to-control
+timing against an agreed target.
