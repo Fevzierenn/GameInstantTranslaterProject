@@ -81,7 +81,7 @@ Summarize one closed run at a time with the offline `tools/replay_timing_report.
 python tools/replay_timing_report.py <viewer-stdout-log>
 ```
 
-The JSON separates empty OCR, failures, eligibility skips, accepted submissions, completion statuses and control writes. It reports nearest-rank timing in microseconds for cached and noncached outcomes. Submit-to-poll timing uses identities with exactly one accepted submit and one completion sharing an acquisition timestamp. Ambiguous, unmatched and reversed pairs and conflicting acquisition timestamps remain explicit. Missing footer counters stay unknown, and a trace with drops reports `complete: false`. Source coverage and meaning require independent annotations.
+The reader accepts UTF-8 and BOM-marked UTF-16, including output saved by Windows PowerShell. The JSON separates empty OCR, failures, eligibility skips, accepted submissions, completion statuses and control writes. It reports nearest-rank timing in microseconds for cached and noncached outcomes. Submit-to-poll timing uses identities with exactly one accepted submit and one completion sharing an acquisition timestamp. Ambiguous, unmatched and reversed pairs and conflicting acquisition timestamps remain explicit. Missing footer counters stay unknown, and a trace with drops reports `complete: false`. Source coverage and meaning require independent annotations.
 
 ## Tests
 

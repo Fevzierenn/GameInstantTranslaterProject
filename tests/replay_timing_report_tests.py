@@ -116,15 +116,32 @@ class ReplayTimingReportTests(unittest.TestCase):
             with self.subTest(lines=lines), self.assertRaises(TraceError):
                 summarize(lines)
 
-    def test_cli_reads_utf8_and_reports_only_structured_fields(self):
+    def test_cli_reads_utf8_and_bom_marked_utf16(self):
         script = Path(__file__).resolve().parents[1] / "tools" / "replay_timing_report.py"
+        payload = "\n".join(["unrelated console text", *trace()])
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "trace.log"
-            path.write_text("\n".join(["unrelated console text", *trace()]), encoding="utf-8-sig")
-            result = subprocess.run([sys.executable, str(script), str(path)],
-                                    capture_output=True, text=True, check=True)
-        self.assertEqual(json.loads(result.stdout)["scope"], "saved_video_deepl")
-        self.assertNotIn("unrelated console text", result.stdout)
+            for prefix, encoding in ((b"", "utf-8"), (b"", "utf-8-sig"), (b"\xff\xfe", "utf-16-le"),
+                                     (b"\xfe\xff", "utf-16-be")):
+                with self.subTest(encoding=encoding):
+                    path.write_bytes(prefix + payload.encode(encoding))
+                    result = subprocess.run([sys.executable, str(script), str(path)],
+                                            capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(json.loads(result.stdout)["scope"], "saved_video_deepl")
+                    self.assertNotIn("unrelated console text", result.stdout)
+
+    def test_cli_rejects_invalid_encoding(self):
+        script = Path(__file__).resolve().parents[1] / "tools" / "replay_timing_report.py"
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "invalid.log"
+            for payload in (b"\xff\xfeA", HEADER.encode("utf-32")):
+                with self.subTest(payload_length=len(payload)):
+                    path.write_bytes(payload)
+                    result = subprocess.run([sys.executable, str(script), str(path)],
+                                            capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertNotIn("Traceback", result.stderr)
 
 
 if __name__ == "__main__":

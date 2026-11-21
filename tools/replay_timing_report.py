@@ -1,8 +1,10 @@
 """Summarize a single viewer timing trace locally using the standard library."""
 
 import argparse
+import codecs
 from collections import Counter, defaultdict
 from dataclasses import dataclass
+import io
 import json
 from pathlib import Path
 import re
@@ -201,8 +203,13 @@ def main(argv=None) -> int:
     parser.add_argument("trace", type=Path, help="one viewer stdout trace")
     args = parser.parse_args(argv)
     try:
-        with args.trace.open(encoding="utf-8-sig") as source:
-            report = summarize(source)
+        with args.trace.open("rb") as source:
+            prefix = source.peek(4)[:4]
+            if prefix in (codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE):
+                raise TraceError("UTF-32 traces are unsupported")
+            encoding = "utf-16" if prefix[:2] in (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE) else "utf-8-sig"
+            with io.TextIOWrapper(source, encoding=encoding) as text:
+                report = summarize(text)
     except (OSError, UnicodeError, TraceError) as error:
         parser.exit(1, f"replay timing report: {error}\n")
     print(json.dumps(report, indent=2, sort_keys=True))
