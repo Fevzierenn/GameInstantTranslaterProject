@@ -1166,7 +1166,11 @@ struct App {
     }
     static void bitmap(HDC dc,Rect r,const void* pixels,int width,int height) {
         BITMAPINFO info{}; info.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);info.bmiHeader.biWidth=width;info.bmiHeader.biHeight=-height;info.bmiHeader.biPlanes=1;info.bmiHeader.biBitCount=32;info.bmiHeader.biCompression=BI_RGB;
+        // The default monochrome merge mode distorts colors when shrinking
+        // a video into the preview. Keep the actual source pixels for OCR.
+        const int old_mode=SetStretchBltMode(dc,COLORONCOLOR);
         StretchDIBits(dc,static_cast<int>(r.x),static_cast<int>(r.y),static_cast<int>(r.w),static_cast<int>(r.h),0,0,width,height,pixels,&info,DIB_RGB_COLORS,SRCCOPY);
+        if (old_mode) SetStretchBltMode(dc,old_mode);
     }
     static void outline(HDC dc,Rect r,COLORREF color) {
         HPEN pen=CreatePen(PS_SOLID,2,color); const auto old=SelectObject(dc,pen); const auto brush=SelectObject(dc,GetStockObject(HOLLOW_BRUSH));
@@ -2793,6 +2797,7 @@ int main(int argc,char** argv) {
         std::filesystem::path deepl_python,deepl_bootstrap,deepl_config;
         std::filesystem::path replay_media,replay_library;
         std::optional<unsigned> replay_start,replay_seconds;
+        std::optional<NormalizedRegion> replay_check_region;
         std::string deepl_fingerprint;
         bool deepl_simulated=false,deepl_context_on=true,deepl_context_selected=false;
         bool measure_translation=false;
@@ -2804,6 +2809,7 @@ int main(int argc,char** argv) {
                 std::cout<<"regions_debug --demo | --pid <chiaki.exe PID> [--hwnd <decimal HWND>] | --self-test --run\n"
                     "Saved video (replay-enabled build): --replay <absolute-video> --replay-vlc <absolute-libvlc.dll> "
                     "[--replay-start <seconds>] [--replay-seconds <1..60>].\n"
+                    "Replay check: --replay-check <x,y,width,height> (1080p pixels; requires --measure-translation).\n"
                     "Generated real-engine UI check: --demo-ocr-test --run with both OCR paths. Optional subtitle flags; no capture.\n"
                     "Local OCR: --ocr-local-python <base-python> --ocr-local-bootstrap <frozen-bootstrap> --ocr-local-config <frozen-config>\n"
                     "Optional OCR: --ocr-executable <absolute-local-exe> --ocr-tessdata <absolute-local-directory>\n"
@@ -2837,6 +2843,24 @@ int main(int argc,char** argv) {
                     (f=="--replay-start" ? number>86400 : number==0 || number>60))
                     throw std::invalid_argument("Invalid video replay interval");
                 option=number;
+            }
+            else if (f=="--replay-check") {
+                if (++i>=argc || replay_check_region) throw std::invalid_argument("Missing or repeated replay check region");
+                std::array<unsigned,4> values{};
+                std::string_view rest=argv[i];
+                for (std::size_t index=0; index<values.size(); ++index) {
+                    const auto separator=rest.find(',');
+                    const auto field=rest.substr(0,separator);
+                    const auto parsed=std::from_chars(field.data(),field.data()+field.size(),values[index]);
+                    if (parsed.ec!=std::errc{} || parsed.ptr!=field.data()+field.size() ||
+                        ((separator==std::string_view::npos)!=(index+1==values.size())))
+                        throw std::invalid_argument("Invalid replay check region");
+                    if (separator!=std::string_view::npos) rest.remove_prefix(separator+1);
+                }
+                const auto [x,y,width,height]=values;
+                if (x>=1920 || y>=1080 || !width || !height || width>1920-x || height>1080-y)
+                    throw std::invalid_argument("Replay check region falls outside the frame");
+                replay_check_region=NormalizedRegion{x/1920.0,y/1080.0,width/1920.0,height/1080.0};
             }
             else if(f=="--self-test"&&!self) self=true;
             else if(f=="--demo-ocr-test"&&!engine_test) engine_test=true;
@@ -2934,6 +2958,8 @@ int main(int argc,char** argv) {
                 ((value[0]>=L'A' && value[0]<=L'Z') || (value[0]>=L'a' && value[0]<=L'z')) && (value[2]==L'\\' || value[2]==L'/');
         };
         const bool replay_requested=!replay_media.empty() || !replay_library.empty() || replay_start || replay_seconds;
+        if (replay_check_region && (!replay_requested || !measure_translation))
+            throw std::invalid_argument("Replay check requires saved video and translation timing");
         if (replay_requested) {
 #ifndef COMPANION_REGIONS_REPLAY
             throw std::invalid_argument("Video replay is disabled in this build");
@@ -3071,12 +3097,36 @@ int main(int argc,char** argv) {
             translation_ui_test(app,measure_translation);recreate_window(app);ocr_self_test(app);return 0;}
         if(engine_test){engine_demo_test(app);return 0;}
         if(!SetTimer(app.window,1,demo?100:30,nullptr))throw std::runtime_error("Timer creation failed");
-        MSG msg{};int status;while((status=GetMessageW(&msg,nullptr,0,0))>0){TranslateMessage(&msg);DispatchMessageW(&msg);}if(status<0)throw std::runtime_error("Message loop failed");
+        MSG msg{};
+        int status;
+        bool replay_check_started=false;
+        while ((status=GetMessageW(&msg,nullptr,0,0))>0) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+            if (!replay_check_region || app.closing) continue;
+            if (app.fatal_error || app.replay_ended || app.local_readiness->load()==2) {
+                app.begin_close();
+            } else if (!replay_check_started && app.displayed() &&
+                (!app.local_engine || app.local_readiness->load()==1)) {
+                app.config.regions={*replay_check_region};
+                app.toggle_automatic();
+                app.primary();
+                replay_check_started=app.mode==Mode::running;
+            }
+        }
+        if(status<0)throw std::runtime_error("Message loop failed");
         if (app.viewer_timing) {
             const auto scope = app.replay_mode ? (deepl_simulated ? "saved_video_simulated_translation" : "saved_video_deepl") : demo
                 ? (deepl_simulated ? "generated_source_simulated_translation" : "generated_source_deepl")
                 : (deepl_simulated ? "game_capture_simulated_translation" : "game_capture_deepl");
             app.viewer_timing->print(std::cout,scope,app.translation->discarded_completions());
+        }
+        if (replay_check_region) {
+            const auto& events=app.viewer_timing->events;
+            const bool delivered=replay_check_started && app.replay_ended &&
+                std::any_of(events.begin(),events.end(),[](const auto& event) { return event.name=="translation_control_set"; });
+            std::cout << "replay_check=" << (delivered ? "passed" : "failed") << '\n';
+            if (!delivered) return 1;
         }
         return 0;
     }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
