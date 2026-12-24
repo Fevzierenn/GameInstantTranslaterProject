@@ -1,37 +1,55 @@
-# Repository Guidelines
+# Game Translation Companion
 
-## Scope and Architecture
+Live Turkish captions for English PS5 games on Windows: chiaki-ng window -> capture -> local OCR -> DeepL -> caption over the game. The product is the home screen (`Baslat.cmd`), which starts the live viewer.
 
-Start each new session with `docs/current-state.md`; open deeper references only as needed. Update that short handoff after milestones or new hardware evidence, replacing stale state instead of appending transcripts. Preserve evidence labels; never record secrets.
+Read `docs/current-state.md` before changing code: it holds the current status, measurements and open work. Most other files in `docs/` record past experiments; check them against the code before relying on them.
 
-Game Translation Companion validates a PS5-to-Turkish pipeline on Windows. OCR must preserve every visible text item inside the user-selected region, including HUD, names and punctuation; do not silently filter by semantic category or confidence, guess clipped text, or equate subtitle-only recall with full-region completeness. Read `docs/current-state.md` for current milestone status and consult relevant ADRs. Reuse verified research unless new evidence requires revisiting it. Core is C++20; private Windows bridge is C17. Preserve working TV/controller gameplay. New milestones and installs require authorized scope.
-
-## Project Structure
-
-`include/companion/` contains portable contracts; its `windows/` subtree is platform-specific. `src/core/` implements frames/regions; `src/adapters/{mock,windows}/` contains sources. `apps/{debug_cli,capture_cli,regions_debug}/` demonstrates delivery and region processing. `tests/` contains CTest and opt-in synthetic coverage. `docs/` holds decisions and evidence. `tools/` provides agent observability/configuration checks; `.codex/agents/` defines roles.
-
-## Build and Test Commands
-
-Use CMake 3.25+, Ninja and a C++20 compiler on PATH:
+## Commands
 
 ```powershell
-cmake --preset debug
+cmake --preset debug -DCOMPANION_BUILD_WINDOWS_OCR=ON -DCOMPANION_BUILD_VIDEO_VALIDATION=ON
 cmake --build --preset debug
-ctest --preset debug
-.\build\debug\debug_cli.exe
+ctest --preset debug                        # all tests
+ctest --preset debug -R live_text_tests     # one test
 ```
 
-Repeat with `release` for native changes. Capture-OFF builds use `-DCOMPANION_BUILD_WINDOWS_CAPTURE=OFF`. Ordinary CTest never captures the desktop; `synthetic_capture_test --run` is explicit and targets its own window. Live capture needs a confirmed game target. Keep checks active in Release; never report mock/synthetic results as PS5 evidence.
+- Pass both options when configuring a new build folder. They are off by default, and without them the OCR adapter, video replay and many tests are left out.
+- Run the full tests in `debug` and `release` before reporting native or worker changes as done. `Baslat.cmd` starts the `release` build.
+- Try the live pipeline without a PS5: `powershell -NoProfile -File tools/start-live-ocr.ps1 -Live -ReplayVideo <video>`. This uses DeepL quota.
+- Build the installer: see `packaging/README.md`.
 
-## Coding Conventions
+## Conventions
 
-Use four spaces, `snake_case` functions/variables/files and `PascalCase` types. Keep core code free of Windows, Qt and FFmpeg types. No formatter or linter is configured; compiler warnings include `-Wall -Wextra -Wpedantic` or `/W4`. Document ownership and thread affinity. A retained frame must survive source shutdown. Source identity must not be copied or moved.
+- Talk to the user in Turkish. Write code, comments, documents and commit messages in English. Text shown in the app is Turkish.
+- C++20 for the core and apps, C17 for the Windows bridge. Four spaces, `snake_case` functions, variables and files, `PascalCase` types. No formatter is configured.
+- Keep Windows, Qt and FFmpeg types out of `include/companion/*.hpp` and `src/core/`. Platform code goes in `src/adapters/windows/` and `include/companion/windows/`.
+- A retained frame must stay valid after its source shuts down.
+- New Python workers and scripts go in `tools/`, with tests registered in `CMakeLists.txt`.
 
-## Agent Workflow and Communication
+## Product rules
 
-Communicate with the user in Turkish; write code, comments and engineering documents in English. At task start, announce requested/configured models and distinguish runtime evidence. Use `opencode-go/glm-5.3` for coordination, architecture, implementation and review. The earlier `gpt-6.1-sol`/medium preference was removed by explicit user directive on 2026-11-18; all project work runs on the user's configured OpenCode Go subscription, and subagent dispatch to other providers requires working credits. Astra is not a mandatory decision manager; do not escalate to it without a new user request. Prefer one agent to conserve tokens; use focused specialists only when useful, at most three concurrently, with separate file ownership. Verify routing; never substitute silently. Record selected public handoffs/results with `tools/write-agent-event.ps1`; summaries must be labelled. Never log private reasoning or secrets.
+- OCR keeps every readable text item in the selected area, including HUD, names and punctuation. Do not filter by category or confidence, and do not guess clipped text.
+- Never send input to the game or change console settings. Playing on the TV with the controller must keep working.
+- Captions must not take focus or block clicks.
+- Send only recognized text to DeepL, never images.
+- Do not call Gemini or remove `build/translation-context/gemini.disabled` unless the user asks for it.
 
-## Contributions and Security
+## Gotchas
 
-Use focused imperative English commit subjects, following existing history. PRs should state behavior, validation, limitations and linked issues; add sanitized synthetic screenshots for UI changes when helpful. Do not commit, push or publish without authorization. Never store PSN identifiers, tokens, registration keys, API secrets or local Chiaki settings in tracked files or logs.
+- Run `ctest` and the built programs from PowerShell. In Git Bash they load the wrong runtime DLLs and fail with `0xc0000139`.
+- Live mode uses `tools/ocr_fast_worker.py` (engine `fast`). The older `local` engine is broken; do not build on it.
+- `tools/ocr_*_candidate_*.py` are past experiments, not patterns to copy.
+- `build/` is not disposable: it also holds the DeepL key, the OCR runtime and the models, none of which are in Git. Clean only `build/debug` or `build/release`.
+- `config/local/` holds the user's games, name lists and line history. Tests must use temporary folders instead.
 
+## Evidence
+
+- State what a result was measured on: mock, synthetic window, saved video or real PS5. Only a real session counts as PS5 evidence.
+- Ordinary `ctest` never captures the desktop. `synthetic_capture_test --run` captures only its own window. Capture a live game only when the user has confirmed the target window.
+- After a milestone or a new measurement, update `docs/current-state.md` by replacing outdated text, not by appending a log.
+
+## Git and security
+
+- Commit and push only when the user asks. Use short imperative English subjects and no co-author or AI attribution lines.
+- Never put API keys, tokens, PSN identifiers, registration keys, Chiaki settings, personal email addresses or game captures in tracked files or logs. Do not print the contents of credential files.
+- Review the staged diff before each commit; `.gitignore` does not protect files that are already tracked.

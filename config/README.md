@@ -4,7 +4,7 @@ The current mock CLI has no application configuration parser and requires no cre
 
 Future configuration should use sanitized, documented examples. Put machine-specific files under ignored `config/local/`; keep PSN identifiers, authentication tokens, registration keys, local Chiaki settings and API credentials outside tracked files and logs. Do not copy real Chiaki profiles into this directory.
 
-Agent settings live in `.codex/`, separately from product configuration. No production authentication, subscription or cloud configuration is included.
+No production authentication, subscription or cloud configuration is included.
 
 ## Private Local Context
 

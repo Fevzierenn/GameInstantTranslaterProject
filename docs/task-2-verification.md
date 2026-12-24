@@ -18,7 +18,7 @@ Historical Task 2 snapshot: the M0/M2 work happened later. For latest state and 
 
 Task 1 architecture was authored by explicitly selected `gpt-6-astra` and accepted by the user. Task 2 reused those decisions without another architecture round. The implementation worker was explicitly selected as `gpt-6.1-sol` and confirmed its harness identity. An independent reviewer was explicitly requested with `gpt-6.1-sol` / high reasoning; its own tool context did not independently expose runtime identity. No separate tester or explorer was used in Task 2.
 
-The coordinator's configured model is `gpt-6.1-sol`; configuration alone does not independently attest the active parent runtime. See [agent workflow](agent-workflow.md) for terminal `/status`, startup commands and evidence boundaries.
+The coordinator's configured model is `gpt-6.1-sol`; configuration alone does not independently attest the active parent runtime.
 
 ## Build and Test Results
 

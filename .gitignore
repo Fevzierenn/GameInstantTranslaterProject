@@ -48,6 +48,3 @@ chiaki-ng.conf
 .vs/
 .idea/
 .vscode/
-
-# Keep project agent definitions, exclude machine-local agent settings
-.codex/*.local.toml
