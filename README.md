@@ -12,7 +12,10 @@ The app watches the [chiaki-ng](https://github.com/chiaki-ng/chiaki-ng) Remote P
 - **Local text recognition:** PP-OCRv5 runs on your CPU; images never leave your computer
 - **Context-aware translation:** DeepL receives the current line and up to three previous lines
 - **On-screen captions:** adjustable size, click-through, hidden when you switch windows
-- **Remembers your setup:** reuses the last subtitle area you selected
+- **Per-game settings:** each game keeps its own subtitle area and list of names to leave untranslated
+- **Line history:** read back what was said, with search and timing
+- **Saves DeepL quota:** repeated lines come from a local memory
+- **Shortcuts while playing:** `Ctrl+Alt+G` hides or shows captions, `Ctrl+Alt+Up/Down` changes their size, `Ctrl+Alt+Y` selects a new area
 
 ## How It Works
 
@@ -24,9 +27,7 @@ In a 1080p gameplay video test, translations appeared about 0.3 seconds after th
 
 ## Status
 
-Works with saved gameplay videos and a simulated game window. **It has not been verified in a real PS5 session yet.** Small or heavily stylized text can be misread.
-
-There is no installer; the app runs from this folder.
+Used in a real PS5 session through chiaki-ng, where the owner found it good enough to play with. That session was short and was not measured; the features added since then were tested with saved videos and a simulated game window. Small or heavily stylized text can be misread.
 
 ## Requirements
 
@@ -38,6 +39,10 @@ There is no installer; the app runs from this folder.
 - VLC, only for trying saved videos
 
 The OCR runtime and models are not included in the repository. They must be in `build/ocr-candidates/ppocrv5`; see the [supply manifest](docs/text-detector-supply.json) and `tools/ocr_candidate_supply.py`. Setting them up on a new computer is not a single-step process yet.
+
+## Installer
+
+`packaging/build-installer.ps1` creates a Windows setup file that includes Python and the OCR models, so the target PC needs neither. See [packaging](packaging/README.md).
 
 ## Build
 
@@ -52,13 +57,14 @@ ctest --preset release
 1. Open chiaki-ng and connect to your PS5.
 2. Run `Baslat.cmd`.
 3. On first use, paste your DeepL key under **Ayarlar** (Settings) and click **Kaydet** (Save).
-4. Click **Oyunu çevir** (Translate game) and draw a box around the subtitle area.
+4. Choose your game or add it, and optionally list names under **İsim sözlüğü** (Names).
+5. Click **Oyunu çevir** (Translate game) and draw a box around the subtitle area.
 
 To try it without a console, choose **Video ile dene** (Try with a video).
 
 ## Privacy
 
-Recognized text is sent to DeepL for translation. Your API key is stored as plain text in the `build/` folder, which Git ignores. Do not share that folder.
+Recognized text is sent to DeepL for translation. Line history and remembered translations stay on your computer, in `config/local/profiles`; turn them off with **Replikleri kaydet** (Record lines). Your API key is stored as plain text in the `build/` folder, which Git ignores. Do not share that folder.
 
 ## Project Layout
 
