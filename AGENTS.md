@@ -20,7 +20,8 @@ ctest --preset debug -R live_text_tests     # one test
 
 ## Conventions
 
-- Talk to the user in Turkish. Write code, comments, documents and commit messages in English. Text shown in the app is Turkish.
+- Talk to the user in Turkish. Write code, comments, documents and commit messages in English. Captions are always Turkish.
+- The interface has two languages. Write each visible text as `tr(L"Turkish", L"English")` (`apps/ui_language.hpp`); the history page keeps its texts in `TEXTS` in `tools/line_records.py`.
 - C++20 for the core and apps, C17 for the Windows bridge. Four spaces, `snake_case` functions, variables and files, `PascalCase` types. No formatter is configured.
 - Keep Windows, Qt and FFmpeg types out of `include/companion/*.hpp` and `src/core/`. Platform code goes in `src/adapters/windows/` and `include/companion/windows/`.
 - A retained frame must stay valid after its source shuts down.

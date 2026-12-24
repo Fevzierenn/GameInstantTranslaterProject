@@ -1,5 +1,5 @@
 ﻿; Per-user setup. Build with build-installer.ps1, which passes the defines.
-#define AppName "Oyun Çeviri Yardımcısı"
+#define AppName "{cm:ProductName}"
 
 [Setup]
 AppId={{6E0B8E0B-1B0C-4C57-9A53-6F0C2C8B7D41}
@@ -26,6 +26,26 @@ UninstallDisplayIcon={app}\build\release\oyun_ceviri.exe
 
 [Languages]
 Name: "turkish"; MessagesFile: "compiler:Languages\Turkish.isl"
+Name: "english"; MessagesFile: "compiler:Default.isl"
+
+[CustomMessages]
+turkish.ProductName=Oyun Çeviri Yardımcısı
+english.ProductName=Game Translation Companion
+turkish.InterfaceLanguage=tr
+english.InterfaceLanguage=en
+turkish.SourceFolder=Bu klasör programın kaynak kodunu içeriyor. Lütfen başka bir klasör seçin.
+english.SourceFolder=This folder contains the source code of the program. Please choose another folder.
+turkish.PythonFailed=Python ayarı yazılamadı.
+english.PythonFailed=The Python setting could not be written.
+turkish.DeleteData=Kayıtlı DeepL anahtarın, ayarların ve replik geçmişin de silinsin mi?%n%nProgramı yeniden kurmayı düşünüyorsan Hayır seç.
+english.DeleteData=Also delete your saved DeepL key, settings and line history?%n%nChoose No if you plan to install the program again.
+
+[Dirs]
+Name: "{app}\config\local"
+
+[INI]
+; The app starts in the language of the wizard. A choice made in the app wins.
+Filename: "{app}\config\local\app.ini"; Section: "app"; Key: "language"; String: "{cm:InterfaceLanguage}"; Flags: createkeyifdoesntexist
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
@@ -62,7 +82,7 @@ function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
   if DirExists(ExpandConstant('{app}\.git')) or FileExists(ExpandConstant('{app}\CMakeLists.txt')) then
-    Result := 'Bu klasör programın kaynak kodunu içeriyor. Lütfen başka bir klasör seçin.';
+    Result := CustomMessage('SourceFolder');
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
@@ -75,7 +95,7 @@ begin
   Lines[0] := 'home = ' + ExpandConstant('{app}\python');
   if not SaveStringsToUTF8FileWithoutBOM(
     ExpandConstant('{app}\build\ocr-candidates\ppocrv5\venv\pyvenv.cfg'), Lines, False) then
-    RaiseException('Python ayarı yazılamadı.');
+    RaiseException(CustomMessage('PythonFailed'));
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
@@ -83,8 +103,7 @@ begin
   if (CurUninstallStep <> usPostUninstall) or UninstallSilent then exit;
   if not (DirExists(ExpandConstant('{app}\config\local')) or
     DirExists(ExpandConstant('{app}\build\translation-context'))) then exit;
-  if SuppressibleMsgBox('Kayıtlı DeepL anahtarın, ayarların ve replik geçmişin de silinsin mi?' + #13#10 + #13#10 +
-    'Programı yeniden kurmayı düşünüyorsan Hayır seç.', mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) <> IDYES then exit;
+  if SuppressibleMsgBox(CustomMessage('DeleteData'), mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) <> IDYES then exit;
   DelTree(ExpandConstant('{app}\config\local'), True, True, True);
   DelTree(ExpandConstant('{app}\build\translation-context'), True, True, True);
   DelTree(ExpandConstant('{app}\logs'), True, True, True);

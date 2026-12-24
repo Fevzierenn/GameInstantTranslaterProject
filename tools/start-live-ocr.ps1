@@ -257,7 +257,7 @@ if ($TargetWindowHandle -and -not $ReplayVideo) { $launchArguments += @('--hwnd'
 # only; no experimental glyph mask, category filtering or central crop is used.
 $launchArguments += $engineArguments
 if ($Region) { $launchArguments += @('--region', $Region) }
-if ($LocalProfile -eq 'sensitive') { Write-Output 'Deneysel hassas OCR profili kullaniliyor; kucuk yazilarin tam okunmasi henuz dogrulanmadi.' }
+if ($LocalProfile -eq 'sensitive') { Write-Output 'Experimental sensitive OCR profile in use; complete reading of small text is not verified yet.' }
 if ($TranslationEngine -eq 'simulated') {
     Write-Output 'translation_provider=simulated synthetic_replies_only quality=unverified'
 } elseif ($TranslationEngine -eq 'deepl') {
@@ -279,7 +279,7 @@ if ($TranslationEngine -eq 'none') {
 } elseif ($TranslationEngine -eq 'simulated') {
     Write-Output 'This viewer also shows scripted fake Turkish replies; simulated is a UI fixture, never real quality. Escape closes the viewer.'
 } elseif ($Live) {
-    Write-Output 'Altyazi alanini secip okumayi baslat; Turkce ceviri otomatik gelir. Escape kapatir.'
+    Write-Output 'Select the subtitle area and start reading; Turkish captions appear automatically. Escape closes the viewer.'
 } else {
     Write-Output 'Turkish translation is enabled through the private DeepL config; review the English, then submit it or enable the automatic opt-in. Escape closes the viewer.'
 }

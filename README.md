@@ -15,6 +15,7 @@ The app watches the [chiaki-ng](https://github.com/chiaki-ng/chiaki-ng) Remote P
 - **Per-game settings:** each game keeps its own subtitle area and list of names to leave untranslated
 - **Line history:** read back what was said, with search and timing
 - **Saves DeepL quota:** repeated lines come from a local memory
+- **English and Turkish interface:** switch with the button at the top right; captions are always Turkish
 - **Shortcuts while playing:** `Ctrl+Alt+G` hides or shows captions, `Ctrl+Alt+Up/Down` changes their size, `Ctrl+Alt+Y` selects a new area
 
 ## How It Works
@@ -56,15 +57,15 @@ ctest --preset release
 
 1. Open chiaki-ng and connect to your PS5.
 2. Run `starter.cmd`.
-3. On first use, paste your DeepL key under **Ayarlar** (Settings) and click **Kaydet** (Save).
-4. Choose your game or add it, and optionally list names under **İsim sözlüğü** (Names).
-5. Click **Oyunu çevir** (Translate game) and draw a box around the subtitle area.
+3. On first use, paste your DeepL key into **DeepL key** and click **Save**.
+4. Choose your game or add it, and optionally list names under **Names**.
+5. Click **Translate game** and draw a box around the subtitle area.
 
-To try it without a console, choose **Video ile dene** (Try with a video).
+To try it without a console, choose **Try with a video**.
 
 ## Privacy
 
-Recognized text is sent to DeepL for translation. Line history and remembered translations stay on your computer, in `config/local/profiles`; turn them off with **Replikleri kaydet** (Record lines). Your API key is stored as plain text in the `build/` folder, which Git ignores. Do not share that folder.
+Recognized text is sent to DeepL for translation. Line history and remembered translations stay on your computer, in `config/local/profiles`; turn them off with **Save lines**. Your API key is stored as plain text in the `build/` folder, which Git ignores. Do not share that folder.
 
 ## Project Layout
 

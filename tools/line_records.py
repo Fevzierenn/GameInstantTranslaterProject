@@ -14,7 +14,16 @@ import translation_terms
 
 HISTORY_LIMIT = 5000
 SESSION_GAP_MS = 30 * 60 * 1000
-OUTCOMES = {'deepl': 'DeepL', 'memory': 'Hafızadan', 'missed': 'Yetişmedi', 'failed': 'Çevrilemedi'}
+OUTCOMES = {'deepl', 'memory', 'missed', 'failed'}
+TEXTS = {
+    'tr': {'deepl': 'DeepL', 'memory': 'Hafızadan', 'missed': 'Yetişmedi', 'failed': 'Çevrilemedi',
+           'count': '{} replik', 'delay': 'ortanca gecikme {}', 'seconds': '{} sn', 'recalled': 'hafızadan {}',
+           'problems': 'çevrilemeyen veya yetişmeyen {}', 'empty': 'Henüz kayıtlı replik yok.',
+           'title': 'Replik geçmişi', 'search': 'Repliklerde ara', 'date': '%d.%m.%Y %H:%M', 'decimal': ','},
+    'en': {'deepl': 'DeepL', 'memory': 'From memory', 'missed': 'Too late', 'failed': 'Not translated',
+           'count': 'Lines: {}', 'delay': 'median delay {}', 'seconds': '{} s', 'recalled': 'from memory: {}',
+           'problems': 'not translated or too late: {}', 'empty': 'No saved lines yet.',
+           'title': 'Line history', 'search': 'Search lines', 'date': '%Y-%m-%d %H:%M', 'decimal': '.'}}
 ESCAPES = {'\\\\': '\\', '\\t': '\t', '\\n': '\n', '\\r': '\r'}
 
 
@@ -69,22 +78,29 @@ p{color:#a7b7ca;margin:0 0 20px}input{box-sizing:border-box;width:100%;padding:1
 background:#171f2d;border:1px solid #364356;border-radius:9px}table{width:100%;border-collapse:collapse;table-layout:fixed}
 td{padding:9px 12px 9px 0;border-top:1px solid #263245;vertical-align:top;white-space:pre-wrap;overflow-wrap:anywhere}
 td:first-child{width:74px;color:#a7b7ca}td:last-child{width:150px;color:#a7b7ca}.problem td:last-child{color:#facc78}'''
-SCRIPT = '''const box=document.querySelector("input");box.addEventListener("input",()=>{const q=box.value.toLocaleLowerCase("tr");
+# Lines mix English and Turkish, so the search treats I, ı, İ and i alike.
+SCRIPT = '''const fold=t=>t.toLocaleLowerCase("tr").replaceAll("ı","i");
+const box=document.querySelector("input");box.addEventListener("input",()=>{const q=fold(box.value);
 document.querySelectorAll("section").forEach(s=>{let any=false;s.querySelectorAll("tr").forEach(r=>{
-const hit=r.textContent.toLocaleLowerCase("tr").includes(q);r.hidden=!hit;any=any||hit});s.hidden=!any})})'''
+const hit=fold(r.textContent).includes(q);r.hidden=!hit;any=any||hit});s.hidden=!any})})'''
 
 
-def page(name, items):
+def page(name, items, language='tr'):
+    text = TEXTS[language]
+
+    def seconds(milliseconds):
+        return text['seconds'].format(f'{milliseconds / 1000:.1f}'.replace('.', text['decimal']))
+
     shown = [item for item in items if item[2] in {'deepl', 'memory'}]
     problems = len(items) - len(shown)
     if items:
-        summary = f'{len(items)} replik'
+        parts = [text['count'].format(len(items))]
         if shown:
-            delay = statistics.median(item[1] for item in shown) / 1000
-            summary += f' · ortanca gecikme {delay:.1f} sn'.replace('.', ',')
-        summary += f' · hafızadan {sum(item[2] == "memory" for item in items)} · çevrilemeyen veya yetişmeyen {problems}'
+            parts.append(text['delay'].format(seconds(statistics.median(item[1] for item in shown))))
+        parts += [text['recalled'].format(sum(item[2] == 'memory' for item in items)), text['problems'].format(problems)]
+        summary = ' · '.join(parts)
     else:
-        summary = 'Henüz kayıtlı replik yok.'
+        summary = text['empty']
     sessions = []
     for item in items[-HISTORY_LIMIT:]:
         if not sessions or item[0] - sessions[-1][-1][0] > SESSION_GAP_MS:
@@ -93,18 +109,18 @@ def page(name, items):
     body = []
     for session in reversed(sessions):
         start = datetime.datetime.fromtimestamp(session[0][0] / 1000)
-        body.append(f'<section><h2>{start:%d.%m.%Y %H:%M}</h2><table>')
+        body.append(f'<section><h2>{start.strftime(text["date"])}</h2><table>')
         for time, delay, outcome, source, target in session:
             clock = datetime.datetime.fromtimestamp(time / 1000)
-            note = OUTCOMES[outcome]
+            note = text[outcome]
             if outcome in {'deepl', 'memory'}:
-                note += f' · {delay / 1000:.1f} sn'.replace('.', ',')
+                note += f' · {seconds(delay)}'
             style = '' if outcome in {'deepl', 'memory'} else ' class="problem"'
             body.append(f'<tr{style}><td>{clock:%H:%M:%S}</td><td>{html.escape(source)}</td>'
                         f'<td>{html.escape(target)}</td><td>{note}</td></tr>')
         body.append('</table></section>')
     title = html.escape(name)
-    return (f'<!doctype html><html lang="tr"><meta charset="utf-8"><title>{title} · Replik geçmişi</title>'
+    return (f'<!doctype html><html lang="{language}"><meta charset="utf-8"><title>{title} · {text["title"]}</title>'
             f'<style>{STYLE}</style><main><h1>{title}</h1><p>{summary}</p>'
-            f'<input type="search" placeholder="Repliklerde ara" aria-label="Repliklerde ara">{"".join(body)}</main>'
+            f'<input type="search" placeholder="{text["search"]}" aria-label="{text["search"]}">{"".join(body)}</main>'
             f'<script>{SCRIPT}</script></html>')

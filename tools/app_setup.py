@@ -4,7 +4,7 @@ status [game]     offline: configuration paths, provider fingerprint, key presen
 usage             one DeepL usage request with the saved key (no text is sent)
 save-key          read a key from stdin, verify it with DeepL, then store it
 save-terms game   read the game's names and fixed translations from stdin
-history game      write the game's line history as a local web page
+history game [tr|en]  write the game's line history as a local web page
 forget game       delete the game's line history and remembered translations
 
 A game is a directory name such as p1 below config/local/profiles.
@@ -92,12 +92,14 @@ def save_terms(game, raw):
     return {'terms': len(new)}
 
 
-def history(game):
+def history(game, language='tr'):
+    if language not in line_records.TEXTS:
+        raise ValueError('setup_failed')
     directory = profile(game)
     name = directory / 'name.txt'
     title = name.read_text('utf-8').strip() if name.is_file() else game
     page = directory / 'replikler.html'
-    line_records.replace(page, line_records.page(title, line_records.history(directory / 'history.tsv')).encode('utf-8'))
+    line_records.replace(page, line_records.page(title, line_records.history(directory / 'history.tsv'), language).encode('utf-8'))
     return {'page': str(page)}
 
 

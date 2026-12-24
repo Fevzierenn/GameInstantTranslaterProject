@@ -6,6 +6,7 @@
 #include "companion/live_text.hpp"
 #include "companion/line_store.hpp"
 #include "caption_overlay.hpp"
+#include "../ui_language.hpp"
 #ifdef COMPANION_REGIONS_REPLAY
 #include "replay_source.hpp"
 #endif
@@ -300,7 +301,7 @@ struct App {
     POINT start{}, finish{};
     std::uint64_t sequence=0, observations=0, events=0;
     double processing_us=0;
-    std::wstring message=L"\u0130lk g\u00f6r\u00fcnt\u00fc bekleniyor";
+    std::wstring message=tr(L"\u0130lk g\u00f6r\u00fcnt\u00fc bekleniyor",L"Waiting for the first image");
     bool selection_preview=false, diagnostic_started=false;
     Mode diagnostic_mode=Mode::content;
     std::size_t diagnostic_regions=0;
@@ -376,15 +377,15 @@ struct App {
         dragging=false; ReleaseCapture(); finish=p;
         const auto r=selectable();
         // Reject outside endpoints consistently; never extrapolate into chrome or bars.
-        if(!inside(p,r)) { if(single_selection) frozen.reset(); message=L"Se\u00e7im kabul edilmedi: oyun alan\u0131n\u0131n i\u00e7inde b\u0131rak\u0131n"; return; }
+        if(!inside(p,r)) { if(single_selection) frozen.reset(); message=tr(L"Se\u00e7im kabul edilmedi: oyun alan\u0131n\u0131n i\u00e7inde b\u0131rak\u0131n",L"Selection rejected: release the mouse inside the game area"); return; }
         const double x=std::min(start.x,p.x), y=std::min(start.y,p.y);
         const double w=std::abs(start.x-p.x), h=std::abs(start.y-p.y);
-        if(w<2 || h<2) { if(single_selection) frozen.reset(); message=L"Se\u00e7im \u00e7ok k\u00fc\u00e7\u00fck; daha b\u00fcy\u00fck bir dikd\u00f6rtgen \u00e7izin"; return; }
+        if(w<2 || h<2) { if(single_selection) frozen.reset(); message=tr(L"Se\u00e7im \u00e7ok k\u00fc\u00e7\u00fck; daha b\u00fcy\u00fck bir dikd\u00f6rtgen \u00e7izin",L"Selection is too small; draw a larger rectangle"); return; }
         NormalizedRegion n{(x-r.x)/r.w,(y-r.y)/r.h,w/r.w,h/r.h};
-        if(mode==Mode::content) { config.content=n; message=L"Oyun alan\u0131 se\u00e7ildi. Devam etmek i\u00e7in a\u015fa\u011f\u0131daki d\u00fc\u011fmeye t\u0131klay\u0131n"; }
-        else if(single_selection) { config.regions.assign(1,n); message=L"Alan se\u00e7ildi. OCR ba\u015flat d\u00fc\u011fmesine t\u0131klay\u0131n"; }
-        else if(config.regions.size()<3) { config.regions.push_back(n); message=L"Altyaz\u0131 b\u00f6lgesi se\u00e7ildi. Ba\u015flat d\u00fc\u011fmesine t\u0131klay\u0131n veya ba\u015fka b\u00f6lge se\u00e7in"; }
-        else message=L"En fazla 3 b\u00f6lge se\u00e7ilebilir. Backspace son b\u00f6lgeyi siler";
+        if(mode==Mode::content) { config.content=n; message=tr(L"Oyun alan\u0131 se\u00e7ildi. Devam etmek i\u00e7in a\u015fa\u011f\u0131daki d\u00fc\u011fmeye t\u0131klay\u0131n",L"Game area selected. Click the button below to continue"); }
+        else if(single_selection) { config.regions.assign(1,n); message=tr(L"Alan se\u00e7ildi. OCR ba\u015flat d\u00fc\u011fmesine t\u0131klay\u0131n",L"Area selected. Click Start reading"); }
+        else if(config.regions.size()<3) { config.regions.push_back(n); message=tr(L"Altyaz\u0131 b\u00f6lgesi se\u00e7ildi. Ba\u015flat d\u00fc\u011fmesine t\u0131klay\u0131n veya ba\u015fka b\u00f6lge se\u00e7in",L"Subtitle area selected. Click Start or select another area"); }
+        else message=tr(L"En fazla 3 b\u00f6lge se\u00e7ilebilir. Backspace son b\u00f6lgeyi siler",L"You can select up to 3 areas. Backspace removes the last one");
         refresh_selection_preview();
         if(single_selection) frozen.reset();
         sync_action();
@@ -453,14 +454,14 @@ struct App {
             presented_readiness=local_readiness->load();
             InvalidateRect(window,nullptr,FALSE);
         }
-        const auto primary_label=single_selection ? (mode==Mode::running?L"Alan\u0131 de\u011fi\u015ftir":L"Okumay\u0131 ba\u015flat") :
-            mode==Mode::content ? L"Oyun alan\u0131n\u0131 onayla >" : mode==Mode::regions ?
-            L"Se\u00e7ilen b\u00f6lgelerle ba\u015flat >" : L"\u0130zleme \u00e7al\u0131\u015f\u0131yor";
+        const auto primary_label=single_selection ? (mode==Mode::running?tr(L"Alan\u0131 de\u011fi\u015ftir",L"Change area"):tr(L"Okumay\u0131 ba\u015flat",L"Start reading")) :
+            mode==Mode::content ? tr(L"Oyun alan\u0131n\u0131 onayla >",L"Confirm game area >") : mode==Mode::regions ?
+            tr(L"Se\u00e7ilen b\u00f6lgelerle ba\u015flat >",L"Start with selected areas >") : tr(L"\u0130zleme \u00e7al\u0131\u015f\u0131yor",L"Watching");
         if (control_text(primary_action)!=primary_label) SetWindowTextW(primary_action,primary_label);
         enable_control(primary_action,primary_enabled());
         if (confirm_action) enable_control(confirm_action,translation_confirm_ready());
         if (automatic_toggle) {
-            const auto auto_label=translation_automatic?L"Otomatik \u00e7eviri: A\u00c7IK":L"Otomatik \u00e7eviri: KAPALI";
+            const auto auto_label=translation_automatic?tr(L"Otomatik \u00e7eviri: A\u00c7IK",L"Auto-translate: ON"):tr(L"Otomatik \u00e7eviri: KAPALI",L"Auto-translate: OFF");
             if (control_text(automatic_toggle)!=auto_label) SetWindowTextW(automatic_toggle,auto_label);
         }
         layout_text();
@@ -584,8 +585,8 @@ struct App {
         mode=single_selection?Mode::regions:(content?Mode::content:Mode::regions);
         if(single_selection) { config.content={0,0,1,1}; frozen.reset(); }
         else if(content) config.content={0,0,0,0};
-        config.regions.clear(); message=content?L"Fareyle oyun g\u00f6r\u00fcnt\u00fcs\u00fcn\u00fc \u00e7evreleyen bir dikd\u00f6rtgen \u00e7izin":L"Fareyle altyaz\u0131n\u0131n bulundu\u011fu alan\u0131 se\u00e7in (en fazla 3 b\u00f6lge)";
-        if(single_selection) message=L"Okunacak alan\u0131 oyun g\u00f6r\u00fcnt\u00fcs\u00fc \u00fczerinde \u00e7izin";
+        config.regions.clear(); message=content?tr(L"Fareyle oyun g\u00f6r\u00fcnt\u00fcs\u00fcn\u00fc \u00e7evreleyen bir dikd\u00f6rtgen \u00e7izin",L"Draw a rectangle around the game image with the mouse"):tr(L"Fareyle altyaz\u0131n\u0131n bulundu\u011fu alan\u0131 se\u00e7in (en fazla 3 b\u00f6lge)",L"Select the subtitle area with the mouse (up to 3 areas)");
+        if(single_selection) message=tr(L"Okunacak alan\u0131 oyun g\u00f6r\u00fcnt\u00fcs\u00fc \u00fczerinde \u00e7izin",L"Draw the area to read on the game image");
         sync_action();
     }
     void key(WPARAM key) {
@@ -603,14 +604,14 @@ struct App {
             if (live_gate) live_gate->reset();
             translation_bound_ocr_text.clear();
             sync_translation_text();
-            message=L"Sahne s\u0131n\u0131r\u0131 i\u015flendi: onayl\u0131 ge\u00e7mi\u015f ve bekleyen \u00e7eviri temizlendi";
+            message=tr(L"Sahne s\u0131n\u0131r\u0131 i\u015flendi: onayl\u0131 ge\u00e7mi\u015f ve bekleyen \u00e7eviri temizlendi",L"Scene boundary set: confirmed history and pending translation cleared");
         }
-        if(key==VK_BACK && mode==Mode::regions && !config.regions.empty()) { config.regions.pop_back(); refresh_selection_preview(); message=L"Son b\u00f6lge silindi; yeni bir b\u00f6lge se\u00e7ebilirsiniz"; }
+        if(key==VK_BACK && mode==Mode::regions && !config.regions.empty()) { config.regions.pop_back(); refresh_selection_preview(); message=tr(L"Son b\u00f6lge silindi; yeni bir b\u00f6lge se\u00e7ebilirsiniz",L"Last area removed; you can select a new one"); }
         if(single_selection && key==VK_RETURN && !action_ready()) return;
         if(key==VK_RETURN && displayed()) {
-            if(mode==Mode::content && config.content.width>0) { mode=Mode::regions; message=L"Fareyle altyaz\u0131n\u0131n bulundu\u011fu alan\u0131 se\u00e7in; ard\u0131ndan Ba\u015flat d\u00fc\u011fmesine t\u0131klay\u0131n"; }
+            if(mode==Mode::content && config.content.width>0) { mode=Mode::regions; message=tr(L"Fareyle altyaz\u0131n\u0131n bulundu\u011fu alan\u0131 se\u00e7in; ard\u0131ndan Ba\u015flat d\u00fc\u011fmesine t\u0131klay\u0131n",L"Select the subtitle area with the mouse, then click Start"); }
             else if(mode==Mode::regions && config.regions.empty()) {
-                message=L"\u00d6nce altyaz\u0131n\u0131n bulundu\u011fu alan\u0131 se\u00e7in";
+                message=tr(L"\u00d6nce altyaz\u0131n\u0131n bulundu\u011fu alan\u0131 se\u00e7in",L"Select the subtitle area first");
             }
             else if(mode==Mode::regions) {
                 const auto& m=displayed()->metadata(); config.session_id=m.session_id; config.frame_width=m.width; config.frame_height=m.height;
@@ -627,7 +628,7 @@ struct App {
                     replay->start();
                 }
 #endif
-                message=L"\u0130zleme ba\u015flad\u0131. \u0130lk okuma bekleniyor.";
+                message=tr(L"\u0130zleme ba\u015flad\u0131. \u0130lk okuma bekleniyor.",L"Watching started. Waiting for the first reading.");
             }
         }
         sync_action();
@@ -676,18 +677,18 @@ struct App {
         if (observations==1) std::cout << "first_frame_observed" << std::endl;
         const bool changed=observed_session && (observed_session!=m.session_id || observed_width!=m.width || observed_height!=m.height);
         observed_session=m.session_id; observed_width=m.width; observed_height=m.height;
-        if(changed) { pipeline.reset(); frozen.reset(); config={}; clear_outputs(); mode=single_selection?Mode::regions:Mode::content; if(single_selection) config.content={0,0,1,1}; dragging=false; ReleaseCapture(); message=L"Kaynak boyutu veya oturumu de\u011fi\u015fti; oyun alan\u0131n\u0131 yeniden se\u00e7in"; }
+        if(changed) { pipeline.reset(); frozen.reset(); config={}; clear_outputs(); mode=single_selection?Mode::regions:Mode::content; if(single_selection) config.content={0,0,1,1}; dragging=false; ReleaseCapture(); message=tr(L"Kaynak boyutu veya oturumu de\u011fi\u015fti; oyun alan\u0131n\u0131 yeniden se\u00e7in",L"The source size or session changed; select the game area again"); }
         // While editing, retain one immutable frozen frame and promptly discard incoming frames.
         if(frozen && !single_selection) return;
         preview=std::move(frame);
         if(single_selection && mode!=Mode::running) {
             const bool layout_changed=changed || observations==1 || mode!=Mode::regions;
             config.content={0,0,1,1}; mode=Mode::regions;
-            if(config.regions.empty()) message=L"Okunacak alan\u0131 g\u00f6r\u00fcnt\u00fc \u00fczerinde \u00e7izin";
+            if(config.regions.empty()) message=tr(L"Okunacak alan\u0131 g\u00f6r\u00fcnt\u00fc \u00fczerinde \u00e7izin",L"Draw the area to read on the image");
             if (layout_changed) sync_action();
             return;
         }
-        if(mode!=Mode::running) { frozen=preview; message=changed?L"Kaynak de\u011fi\u015fti; oyun alan\u0131n\u0131 yeniden \u00e7izin":L"Fareyle oyun g\u00f6r\u00fcnt\u00fcs\u00fcn\u00fc \u00e7evreleyen bir dikd\u00f6rtgen \u00e7izin"; sync_action(); return; }
+        if(mode!=Mode::running) { frozen=preview; message=changed?tr(L"Kaynak de\u011fi\u015fti; oyun alan\u0131n\u0131 yeniden \u00e7izin",L"The source changed; draw the game area again"):tr(L"Fareyle oyun g\u00f6r\u00fcnt\u00fcs\u00fcn\u00fc \u00e7evreleyen bir dikd\u00f6rtgen \u00e7izin",L"Draw a rectangle around the game image with the mouse"); sync_action(); return; }
         const auto before=std::chrono::steady_clock::now();
         // The batch dies before the next process call. Only bounded display thumbnails persist.
         auto updates=pipeline.process(*preview);
@@ -697,7 +698,7 @@ struct App {
             auto& output=thumbnails.at(u.region_index);
             const auto& cm=u.crop->metadata();
             output=thumbnail(*u.crop,{0,0,cm.width,cm.height});
-            message=L"Kararl\u0131 g\u00f6r\u00fcnt\u00fc de\u011fi\u015fimi alg\u0131land\u0131: b\u00f6lge "+std::to_wstring(u.region_index+1);
+            message=tr(L"Kararl\u0131 g\u00f6r\u00fcnt\u00fc de\u011fi\u015fimi alg\u0131land\u0131: b\u00f6lge ",L"Stable image change detected: area ")+std::to_wstring(u.region_index+1);
         }
         refresh_live_preview(*preview);
         if (!updates.empty()) std::cout << "new_stable_events=" << updates.size() << " stable_events=" << events << std::endl;
@@ -731,7 +732,7 @@ struct App {
 #endif
         else if(source) {
             if(auto frame=source->take_latest()) { accept(std::move(frame)); preview_updated=true; }
-            if(source->state()!=SourceState::running) { pipeline.reset(); clear_outputs(); frozen.reset(); preview.reset(); config={}; mode=Mode::content; const auto error = source->error_info(); message=L"G\u00f6r\u00fcnt\u00fc alma durdu: kategori="+std::to_wstring(static_cast<int>(error.category))+L" kod="+std::to_wstring(error.native_code)+L" a\u015fama="+std::to_wstring(error.native_stage); sync_action(); KillTimer(window,1); }
+            if(source->state()!=SourceState::running) { pipeline.reset(); clear_outputs(); frozen.reset(); preview.reset(); config={}; mode=Mode::content; const auto error = source->error_info(); message=tr(L"G\u00f6r\u00fcnt\u00fc alma durdu: kategori=",L"Capture stopped: category=")+std::to_wstring(static_cast<int>(error.category))+tr(L" kod=",L" code=")+std::to_wstring(error.native_code)+tr(L" a\u015fama=",L" stage=")+std::to_wstring(error.native_stage); sync_action(); KillTimer(window,1); }
         }
         if (local_engine && presented_readiness!=local_readiness->load()) sync_action();
         if (!single_selection) InvalidateRect(window,nullptr,FALSE);
@@ -788,43 +789,43 @@ struct App {
         }
     }
     std::wstring ocr_status(std::size_t i) const {
-        if(!ocr) return L"OCR kapal\u0131";
-        if(closing) return L"OCR kapat\u0131l\u0131yor";
-        if(fatal_error) return L"OCR durduruldu";
-        if(mode!=Mode::running || i>=config.regions.size()) return L"B\u00f6lge se\u00e7ilmedi";
+        if(!ocr) return tr(L"OCR kapal\u0131",L"OCR off");
+        if(closing) return tr(L"OCR kapat\u0131l\u0131yor",L"OCR is closing");
+        if(fatal_error) return tr(L"OCR durduruldu",L"OCR stopped");
+        if(mode!=Mode::running || i>=config.regions.size()) return tr(L"B\u00f6lge se\u00e7ilmedi",L"No area selected");
         const auto state=ocr->region_state(i);
         if(subtitle_mode && state.status==OcrStatus::success) {
-            auto value=state.text_utf8.empty()?L"Son OCR bo\u015f":L"Son OCR";
-            return std::wstring(value)+L" #"+std::to_wstring(state.identity.sequence_id)+L" / "+std::to_wstring(state.sample_age.count())+L" ms"+(state.work_pending?L"; yeni OCR":L"");
+            auto value=state.text_utf8.empty()?tr(L"Son OCR bo\u015f",L"Last OCR empty"):tr(L"Son OCR",L"Last OCR");
+            return std::wstring(value)+L" #"+std::to_wstring(state.identity.sequence_id)+L" / "+std::to_wstring(state.sample_age.count())+L" ms"+(state.work_pending?tr(L"; yeni OCR",L"; new OCR"):L"");
         }
-        if(state.phase==OcrPhase::waiting && subtitle_mode) return L"Deneysel: b\u00f6lge aday\u0131 bekleniyor";
-        if(state.phase==OcrPhase::waiting) return L"Kararl\u0131 g\u00f6r\u00fcnt\u00fc bekleniyor";
-        if(state.phase==OcrPhase::pending) return L"OCR i\u015fleniyor";
-        if(!state.status) return L"OCR sonucu bekleniyor";
+        if(state.phase==OcrPhase::waiting && subtitle_mode) return tr(L"Deneysel: b\u00f6lge aday\u0131 bekleniyor",L"Experimental: waiting for a candidate area");
+        if(state.phase==OcrPhase::waiting) return tr(L"Kararl\u0131 g\u00f6r\u00fcnt\u00fc bekleniyor",L"Waiting for a stable image");
+        if(state.phase==OcrPhase::pending) return tr(L"OCR i\u015fleniyor",L"OCR is running");
+        if(!state.status) return tr(L"OCR sonucu bekleniyor",L"Waiting for the OCR result");
         switch(*state.status) {
-        case OcrStatus::success: return state.text_utf8.empty()?L"Metin bulunamad\u0131":L"Kaynak metin haz\u0131r";
-        case OcrStatus::expired: return state.work_pending?L"Metin eskidi; yeni OCR bekliyor":L"Metin eskidi; kullan\u0131lam\u0131yor";
-        case OcrStatus::cancelled: return L"OCR iptal edildi";
-        case OcrStatus::timeout: return L"OCR zaman a\u015f\u0131m\u0131";
-        case OcrStatus::unavailable: return L"OCR motoru veya modeli kullan\u0131lam\u0131yor";
-        case OcrStatus::invalid_input: return L"OCR g\u00f6r\u00fcnt\u00fcs\u00fc ge\u00e7ersiz";
-        case OcrStatus::invalid_output: return L"OCR metni ge\u00e7ersiz";
-        case OcrStatus::output_limit: return L"OCR metin s\u0131n\u0131r\u0131 a\u015f\u0131ld\u0131";
-        case OcrStatus::resource_limit: return L"OCR bellek s\u0131n\u0131r\u0131 a\u015f\u0131ld\u0131";
-        case OcrStatus::process_failure: return L"OCR i\u015flemi ba\u015far\u0131s\u0131z";
+        case OcrStatus::success: return state.text_utf8.empty()?tr(L"Metin bulunamad\u0131",L"No text found"):tr(L"Kaynak metin haz\u0131r",L"Source text ready");
+        case OcrStatus::expired: return state.work_pending?tr(L"Metin eskidi; yeni OCR bekliyor",L"Text expired; waiting for new OCR"):tr(L"Metin eskidi; kullan\u0131lam\u0131yor",L"Text expired; not usable");
+        case OcrStatus::cancelled: return tr(L"OCR iptal edildi",L"OCR cancelled");
+        case OcrStatus::timeout: return tr(L"OCR zaman a\u015f\u0131m\u0131",L"OCR timed out");
+        case OcrStatus::unavailable: return tr(L"OCR motoru veya modeli kullan\u0131lam\u0131yor",L"OCR engine or model is unavailable");
+        case OcrStatus::invalid_input: return tr(L"OCR g\u00f6r\u00fcnt\u00fcs\u00fc ge\u00e7ersiz",L"Invalid OCR image");
+        case OcrStatus::invalid_output: return tr(L"OCR metni ge\u00e7ersiz",L"Invalid OCR text");
+        case OcrStatus::output_limit: return tr(L"OCR metin s\u0131n\u0131r\u0131 a\u015f\u0131ld\u0131",L"OCR text limit exceeded");
+        case OcrStatus::resource_limit: return tr(L"OCR bellek s\u0131n\u0131r\u0131 a\u015f\u0131ld\u0131",L"OCR memory limit exceeded");
+        case OcrStatus::process_failure: return tr(L"OCR i\u015flemi ba\u015far\u0131s\u0131z",L"OCR process failed");
         }
-        return L"OCR hatas\u0131";
+        return tr(L"OCR hatas\u0131",L"OCR error");
     }
     std::wstring presentation_status(std::size_t i) const {
-        if(!subtitle_mode) return L"Kaynak metin (\u0130ngilizce)";
+        if(!subtitle_mode) return tr(L"Kaynak metin (\u0130ngilizce)",L"Source text (English)");
         if(!subtitle_presentation || closing || fatal_error || mode!=Mode::running || i>=config.regions.size())
-            return L"Deneysel kaynak; do\u011frulanmad\u0131";
+            return tr(L"Deneysel kaynak; do\u011frulanmad\u0131",L"Experimental source; not verified");
         const auto state=subtitle_presentation->region_state(i);
         if(!state.displayed_identity || !state.acquired_at)
-            return state.phase==SubtitlePresentationPhase::expired?L"G\u00f6sterim eskidi":
-                state.phase==SubtitlePresentationPhase::empty?L"Kaynak metin yok":L"Kaynak bekleniyor";
+            return state.phase==SubtitlePresentationPhase::expired?tr(L"G\u00f6sterim eskidi",L"Display expired"):
+                state.phase==SubtitlePresentationPhase::empty?tr(L"Kaynak metin yok",L"No source text"):tr(L"Kaynak bekleniyor",L"Waiting for source text");
         const auto age=std::chrono::duration_cast<std::chrono::milliseconds>(presentation_now()-*state.acquired_at);
-        const auto label=state.phase==SubtitlePresentationPhase::temporal_agreement?L"\u0130ki okumada ayn\u0131":L"\u0130lk okuma";
+        const auto label=state.phase==SubtitlePresentationPhase::temporal_agreement?tr(L"\u0130ki okumada ayn\u0131",L"Same in two readings"):tr(L"\u0130lk okuma",L"First reading");
         return std::wstring(label)+L" #"+std::to_wstring(state.displayed_identity->sequence_id)+L" / "+
             std::to_wstring(std::max<std::int64_t>(0,age.count()))+L" ms";
     }
@@ -840,95 +841,95 @@ struct App {
     // Turkish status copy for the translation area. Typed provider failures
     // reuse the review-panel strings and always state that OCR continues.
     std::wstring translation_status() const {
-        if(!translation) return L"\u00c7eviri kapal\u0131";
-        if(closing) return L"\u00c7eviri kapat\u0131l\u0131yor";
-        if(fatal_error) return L"\u00c7eviri durduruldu";
-        if(mode!=Mode::running) return L"\u00c7eviri: b\u00f6lge bekleniyor";
+        if(!translation) return tr(L"\u00c7eviri kapal\u0131",L"Translation off");
+        if(closing) return tr(L"\u00c7eviri kapat\u0131l\u0131yor",L"Translation is closing");
+        if(fatal_error) return tr(L"\u00c7eviri durduruldu",L"Translation stopped");
+        if(mode!=Mode::running) return tr(L"\u00c7eviri: b\u00f6lge bekleniyor",L"Translation: waiting for an area");
         const auto state=translation->region_state();
         if (live_gate && translation_automatic && (state.phase==TranslationPhase::waiting ||
             state.phase==TranslationPhase::cleared || state.status==TranslationStatus::expired ||
-            state.status==TranslationStatus::cancelled)) return L"Yeni altyaz\u0131 bekleniyor.";
+            state.status==TranslationStatus::cancelled)) return tr(L"Yeni altyaz\u0131 bekleniyor.",L"Waiting for a new subtitle.");
         switch(state.phase) {
-        case TranslationPhase::waiting: return L"\u00c7eviri: metin onay\u0131n\u0131z\u0131 bekliyor";
-        case TranslationPhase::pending: return L"\u00c7eviri yap\u0131l\u0131yor; birka\u00e7 saniye s\u00fcrebilir";
-        case TranslationPhase::cleared: return L"\u00c7eviri temizlendi; yeni kaynak gerekli";
+        case TranslationPhase::waiting: return tr(L"\u00c7eviri: metin onay\u0131n\u0131z\u0131 bekliyor",L"Translation: waiting for you to confirm the text");
+        case TranslationPhase::pending: return tr(L"\u00c7eviri yap\u0131l\u0131yor; birka\u00e7 saniye s\u00fcrebilir",L"Translating; this may take a few seconds");
+        case TranslationPhase::cleared: return tr(L"\u00c7eviri temizlendi; yeni kaynak gerekli",L"Translation cleared; new source text needed");
         case TranslationPhase::terminal: break;
         }
-        if(!state.status) return L"\u00c7eviri sonucu bekleniyor";
+        if(!state.status) return tr(L"\u00c7eviri sonucu bekleniyor",L"Waiting for the translation");
         switch(*state.status) {
         case TranslationStatus::success:
-            return state.text_utf8.empty()?L"\u00c7eviri metni bo\u015f":L"T\u00fcrk\u00e7e \u00e7eviri haz\u0131r";
+            return state.text_utf8.empty()?tr(L"\u00c7eviri metni bo\u015f",L"Translation is empty"):tr(L"T\u00fcrk\u00e7e \u00e7eviri haz\u0131r",L"Turkish translation ready");
         case TranslationStatus::expired:
-            return L"\u00c7eviri eskidi; yeni kaynak bekleniyor";
+            return tr(L"\u00c7eviri eskidi; yeni kaynak bekleniyor",L"Translation expired; waiting for new source text");
         case TranslationStatus::cancelled:
-            return L"\u00c7eviri iste\u011fi iptal edildi";
+            return tr(L"\u00c7eviri iste\u011fi iptal edildi",L"Translation request cancelled");
         case TranslationStatus::timeout:
         case TranslationStatus::request_timeout:
-            return L"\u00c7eviri iste\u011fi zaman s\u0131n\u0131r\u0131nda tamamlanmad\u0131. OCR \u00e7al\u0131\u015fmaya devam eder.";
+            return tr(L"\u00c7eviri iste\u011fi zaman s\u0131n\u0131r\u0131nda tamamlanmad\u0131. OCR \u00e7al\u0131\u015fmaya devam eder.",L"The translation request timed out. Text reading continues.");
         case TranslationStatus::unavailable:
-            return L"\u00c7eviri hizmeti \u015fu anda kullan\u0131lam\u0131yor. OCR \u00e7al\u0131\u015fmaya devam eder.";
+            return tr(L"\u00c7eviri hizmeti \u015fu anda kullan\u0131lam\u0131yor. OCR \u00e7al\u0131\u015fmaya devam eder.",L"The translation service is unavailable right now. Text reading continues.");
         case TranslationStatus::invalid_input:
-            return L"Onaylanan metin \u00e7evrilemez: ge\u00e7ersiz girdi. OCR \u00e7al\u0131\u015fmaya devam eder.";
+            return tr(L"Onaylanan metin \u00e7evrilemez: ge\u00e7ersiz girdi. OCR \u00e7al\u0131\u015fmaya devam eder.",L"The confirmed text cannot be translated: invalid input. Text reading continues.");
         case TranslationStatus::invalid_output:
-            return L"\u00c7eviri yan\u0131t\u0131 do\u011frulanamad\u0131. OCR \u00e7al\u0131\u015fmaya devam eder.";
+            return tr(L"\u00c7eviri yan\u0131t\u0131 do\u011frulanamad\u0131. OCR \u00e7al\u0131\u015fmaya devam eder.",L"The translation reply could not be verified. Text reading continues.");
         case TranslationStatus::output_limit:
-            return L"\u00c7eviri metin s\u0131n\u0131r\u0131 a\u015f\u0131ld\u0131. OCR \u00e7al\u0131\u015fmaya devam eder.";
+            return tr(L"\u00c7eviri metin s\u0131n\u0131r\u0131 a\u015f\u0131ld\u0131. OCR \u00e7al\u0131\u015fmaya devam eder.",L"The translation text limit was exceeded. Text reading continues.");
         case TranslationStatus::process_failure:
-            return L"\u00c7eviri i\u015flemi ba\u015far\u0131s\u0131z. OCR \u00e7al\u0131\u015fmaya devam eder.";
+            return tr(L"\u00c7eviri i\u015flemi ba\u015far\u0131s\u0131z. OCR \u00e7al\u0131\u015fmaya devam eder.",L"The translation process failed. Text reading continues.");
         case TranslationStatus::resource_limit:
-            return L"\u00c7eviri bellek s\u0131n\u0131r\u0131 a\u015f\u0131ld\u0131. OCR \u00e7al\u0131\u015fmaya devam eder.";
+            return tr(L"\u00c7eviri bellek s\u0131n\u0131r\u0131 a\u015f\u0131ld\u0131. OCR \u00e7al\u0131\u015fmaya devam eder.",L"The translation memory limit was exceeded. Text reading continues.");
         case TranslationStatus::credential_missing:
-            return L"Yerel API anahtar\u0131 bulunamad\u0131. OCR \u00e7al\u0131\u015fmaya devam eder.";
+            return tr(L"Yerel API anahtar\u0131 bulunamad\u0131. OCR \u00e7al\u0131\u015fmaya devam eder.",L"No saved API key was found. Text reading continues.");
         case TranslationStatus::credential_invalid:
-            return L"Yerel API anahtar\u0131 do\u011frulanamad\u0131. OCR \u00e7al\u0131\u015fmaya devam eder.";
+            return tr(L"Yerel API anahtar\u0131 do\u011frulanamad\u0131. OCR \u00e7al\u0131\u015fmaya devam eder.",L"The saved API key could not be verified. Text reading continues.");
         case TranslationStatus::auth_failed:
-            return L"API anahtar\u0131 veya proje eri\u015fimi do\u011frulanamad\u0131. OCR \u00e7al\u0131\u015fmaya devam eder.";
+            return tr(L"API anahtar\u0131 veya proje eri\u015fimi do\u011frulanamad\u0131. OCR \u00e7al\u0131\u015fmaya devam eder.",L"The API key or project access could not be verified. Text reading continues.");
         case TranslationStatus::rate_limited:
-            return L"Sa\u011flay\u0131c\u0131n\u0131n istek h\u0131z s\u0131n\u0131r\u0131na ula\u015f\u0131ld\u0131. OCR \u00e7al\u0131\u015fmaya devam eder.";
+            return tr(L"Sa\u011flay\u0131c\u0131n\u0131n istek h\u0131z s\u0131n\u0131r\u0131na ula\u015f\u0131ld\u0131. OCR \u00e7al\u0131\u015fmaya devam eder.",L"The provider's request rate limit was reached. Text reading continues.");
         case TranslationStatus::quota_exhausted:
-            return L"Kullan\u0131m kotas\u0131 doldu. OCR \u00e7al\u0131\u015fmaya devam eder.";
+            return tr(L"Kullan\u0131m kotas\u0131 doldu. OCR \u00e7al\u0131\u015fmaya devam eder.",L"The usage quota is used up. Text reading continues.");
         case TranslationStatus::provider_unavailable:
-            return L"Sa\u011flay\u0131c\u0131 \u015fu anda yan\u0131t veremiyor. OCR \u00e7al\u0131\u015fmaya devam eder.";
+            return tr(L"Sa\u011flay\u0131c\u0131 \u015fu anda yan\u0131t veremiyor. OCR \u00e7al\u0131\u015fmaya devam eder.",L"The provider cannot answer right now. Text reading continues.");
         case TranslationStatus::provider_http_error:
-            return L"Sa\u011flay\u0131c\u0131 HTTP hatas\u0131 verdi. OCR \u00e7al\u0131\u015fmaya devam eder.";
+            return tr(L"Sa\u011flay\u0131c\u0131 HTTP hatas\u0131 verdi. OCR \u00e7al\u0131\u015fmaya devam eder.",L"The provider returned an HTTP error. Text reading continues.");
         case TranslationStatus::unsupported_model_type:
-            return L"Sa\u011flay\u0131c\u0131 se\u00e7ilen model t\u00fcr\u00fcn\u00fc desteklemiyor. OCR \u00e7al\u0131\u015fmaya devam eder.";
+            return tr(L"Sa\u011flay\u0131c\u0131 se\u00e7ilen model t\u00fcr\u00fcn\u00fc desteklemiyor. OCR \u00e7al\u0131\u015fmaya devam eder.",L"The provider does not support the selected model type. Text reading continues.");
         case TranslationStatus::input_too_long:
-            return L"Metin sa\u011flay\u0131c\u0131n\u0131n uzunluk s\u0131n\u0131r\u0131n\u0131 a\u015f\u0131yor. OCR \u00e7al\u0131\u015fmaya devam eder.";
+            return tr(L"Metin sa\u011flay\u0131c\u0131n\u0131n uzunluk s\u0131n\u0131r\u0131n\u0131 a\u015f\u0131yor. OCR \u00e7al\u0131\u015fmaya devam eder.",L"The text exceeds the provider's length limit. Text reading continues.");
         case TranslationStatus::network_error:
-            return L"A\u011f ba\u011flant\u0131s\u0131 nedeniyle istek tamamlanmad\u0131. OCR \u00e7al\u0131\u015fmaya devam eder.";
+            return tr(L"A\u011f ba\u011flant\u0131s\u0131 nedeniyle istek tamamlanmad\u0131. OCR \u00e7al\u0131\u015fmaya devam eder.",L"The request failed because of the network connection. Text reading continues.");
         case TranslationStatus::tls_error:
-            return L"G\u00fcvenli ba\u011flant\u0131 kurulamad\u0131. OCR \u00e7al\u0131\u015fmaya devam eder.";
+            return tr(L"G\u00fcvenli ba\u011flant\u0131 kurulamad\u0131. OCR \u00e7al\u0131\u015fmaya devam eder.",L"A secure connection could not be made. Text reading continues.");
         case TranslationStatus::http_response_bound:
-            return L"Sa\u011flay\u0131c\u0131n\u0131n yan\u0131t\u0131 s\u0131n\u0131r\u0131 a\u015ft\u0131. OCR \u00e7al\u0131\u015fmaya devam eder.";
+            return tr(L"Sa\u011flay\u0131c\u0131n\u0131n yan\u0131t\u0131 s\u0131n\u0131r\u0131 a\u015ft\u0131. OCR \u00e7al\u0131\u015fmaya devam eder.",L"The provider's reply exceeded the limit. Text reading continues.");
         case TranslationStatus::invalid_argument:
-            return L"\u00c7eviri iste\u011fi ge\u00e7ersiz ba\u011f\u0131ms\u0131z de\u011fi\u015fken i\u00e7eriyor. OCR \u00e7al\u0131\u015fmaya devam eder.";
+            return tr(L"\u00c7eviri iste\u011fi ge\u00e7ersiz ba\u011f\u0131ms\u0131z de\u011fi\u015fken i\u00e7eriyor. OCR \u00e7al\u0131\u015fmaya devam eder.",L"The translation request contains an invalid argument. Text reading continues.");
         case TranslationStatus::endpoint_key_mismatch:
-            return L"U\u00e7 nokta ile API anahtar\u0131 e\u015fle\u015fmiyor. OCR \u00e7al\u0131\u015fmaya devam eder.";
+            return tr(L"U\u00e7 nokta ile API anahtar\u0131 e\u015fle\u015fmiyor. OCR \u00e7al\u0131\u015fmaya devam eder.",L"The endpoint does not match the API key. Text reading continues.");
         case TranslationStatus::protocol_error:
-            return L"\u00c7eviri hizmeti protokol hatas\u0131 verdi. OCR \u00e7al\u0131\u015fmaya devam eder.";
+            return tr(L"\u00c7eviri hizmeti protokol hatas\u0131 verdi. OCR \u00e7al\u0131\u015fmaya devam eder.",L"The translation service returned a protocol error. Text reading continues.");
         case TranslationStatus::backend_error:
-            return L"\u00c7eviri hizmeti ge\u00e7ici bir hata verdi. OCR \u00e7al\u0131\u015fmaya devam eder.";
+            return tr(L"\u00c7eviri hizmeti ge\u00e7ici bir hata verdi. OCR \u00e7al\u0131\u015fmaya devam eder.",L"The translation service returned a temporary error. Text reading continues.");
         }
-        return L"\u00c7eviri hatas\u0131";
+        return tr(L"\u00c7eviri hatas\u0131",L"Translation error");
     }
     std::wstring translation_provenance() const {
         if(!translation || closing || fatal_error || mode!=Mode::running) return {};
         const auto state=translation->region_state();
         if(state.phase!=TranslationPhase::terminal || !state.status || *state.status!=TranslationStatus::success)
-            return L"Onayl\u0131 ba\u011flam: "+std::to_wstring(translation->confirmed_history_size())+L" kaynak";
-        std::wstring value=L"\u00c7eviri #"+std::to_wstring(state.identity.sequence_id)+L" / "+
+            return tr(L"Onayl\u0131 ba\u011flam: ",L"Confirmed context: ")+std::to_wstring(translation->confirmed_history_size())+tr(L" kaynak",L" sources");
+        std::wstring value=tr(L"\u00c7eviri #",L"Translation #")+std::to_wstring(state.identity.sequence_id)+L" / "+
             std::to_wstring(state.sample_age.count())+L" ms";
-        if(state.from_cache) value+=L" \u00b7 e\u015fde\u011fer (yeni istek yok)";
+        if(state.from_cache) value+=tr(L" \u00b7 e\u015fde\u011fer (yeni istek yok)",L" \u00b7 repeated (no new request)");
         return value;
     }
     // Launch-bound banner: provider kind and the context mode the worker
     // fingerprint binds for this launch; it is display-only and never switched
     // at runtime.
     std::wstring translation_banner() const {
-        if(!translation) return L"\u00c7eviri kapal\u0131; ba\u015flatmada \u00e7eviri sa\u011flay\u0131c\u0131s\u0131 se\u00e7in";
-        return (translation_simulated?L"\u00c7eviri: S\u0130M\u00dcLE sa\u011flay\u0131c\u0131 (sahte yan\u0131tlar)":L"\u00c7eviri: DeepL")+
-            std::wstring(L" \u00b7 Ba\u011flam: ")+(translation_context_on?L"a\u00e7\u0131k":L"kapal\u0131");
+        if(!translation) return tr(L"\u00c7eviri kapal\u0131; ba\u015flatmada \u00e7eviri sa\u011flay\u0131c\u0131s\u0131 se\u00e7in",L"Translation off; select a provider at launch");
+        return (translation_simulated?tr(L"\u00c7eviri: S\u0130M\u00dcLE sa\u011flay\u0131c\u0131 (sahte yan\u0131tlar)",L"Translation: SIMULATED provider (fake replies)"):tr(L"\u00c7eviri: DeepL",L"Translation: DeepL"))+
+            std::wstring(tr(L" \u00b7 Ba\u011flam: ",L" \u00b7 Context: "))+(translation_context_on?tr(L"a\u00e7\u0131k",L"on"):tr(L"kapal\u0131",L"off"));
     }
     bool translation_confirm_ready() const {
         if(!translation || !ocr || closing || fatal_error || mode!=Mode::running) return false;
@@ -947,7 +948,7 @@ struct App {
         const auto state=ocr->region_state(0);
         std::string text;
         try { text=narrow_text(control_text(source_text[0])); }
-        catch(const std::exception&) { message=L"Onaylanan metin okunamad\u0131: ge\u00e7ersiz karakterler"; return; }
+        catch(const std::exception&) { message=tr(L"Onaylanan metin okunamad\u0131: ge\u00e7ersiz karakterler",L"The confirmed text could not be read: invalid characters"); return; }
         // Fold and trim exactly like the scheduler's normalization so the
         // revision ledger and the scheduler's admitted text agree.
         std::string normalized=text;
@@ -978,7 +979,7 @@ struct App {
             // never touch the revision ledger. The scheduler's typed rejection
             // (or the untouched current view) surfaces through the status copy.
             translation_review_dirty=false;
-            message=L"Onaylanamad\u0131: \u00e7evrilemez veya eski metin. OCR \u00e7al\u0131\u015fmaya devam eder.";
+            message=tr(L"Onaylanamad\u0131: \u00e7evrilemez veya eski metin. OCR \u00e7al\u0131\u015fmaya devam eder.",L"Not confirmed: the text is outdated or cannot be translated. Text reading continues.");
             sync_translation_text();
             sync_action();
             return;
@@ -991,14 +992,14 @@ struct App {
         translation_review_dirty=false;
         // An accepted confirmation publishes the empty pending view that
         // instantly clears the previous Turkish (35f63a0).
-        message=L"Metin onayland\u0131; \u00e7eviri bekleniyor";
+        message=tr(L"Metin onayland\u0131; \u00e7eviri bekleniyor",L"Text confirmed; waiting for the translation");
         sync_translation_text();
         sync_action();
     }
     void toggle_automatic() {
         translation_automatic=!translation_automatic;
-        message=translation_automatic?L"Otomatik \u00e7eviri a\u00e7\u0131k: taze kaynaklar onay beklemeden \u00e7evrilir"
-            :L"Otomatik \u00e7eviri kapal\u0131: \u00e7evirmek i\u00e7in metni onaylay\u0131n";
+        message=translation_automatic?tr(L"Otomatik \u00e7eviri a\u00e7\u0131k: taze kaynaklar onay beklemeden \u00e7evrilir",L"Auto-translate on: new text is translated without confirmation")
+            :tr(L"Otomatik \u00e7eviri kapal\u0131: \u00e7evirmek i\u00e7in metni onaylay\u0131n",L"Auto-translate off: confirm the text to translate it");
         InvalidateRect(window,nullptr,FALSE);
     }
     // Hands-free admission of a fresh successful OCR observation under the
@@ -1219,15 +1220,15 @@ struct App {
     void sync_panel_status() {
         if (!single_selection) return;
         std::array<std::wstring,2> next;
-        next[0]=L"Alan se\u00e7ildi\u011finde kaynak metin burada g\u00f6r\u00fcnecek.";
+        next[0]=tr(L"Alan se\u00e7ildi\u011finde kaynak metin burada g\u00f6r\u00fcnecek.",L"The source text will appear here once an area is selected.");
         if (mode==Mode::running && ocr && !config.regions.empty() && !closing && !fatal_error) {
             const auto state=ocr->region_state(0);
             if (GetWindowTextLengthW(source_text[0])>0)
-                next[0]=translation ? L"Metni d\u00fczenleyebilir ve \u00e7evirebilirsin." : L"Kaynak metin haz\u0131r.";
+                next[0]=translation ? tr(L"Metni d\u00fczenleyebilir ve \u00e7evirebilirsin.",L"You can edit and translate the text.") : tr(L"Kaynak metin haz\u0131r.",L"Source text ready.");
             else if (state.status && *state.status!=OcrStatus::success) next[0]=ocr_status(0);
-            else next[0]=L"Se\u00e7ili alanda metin bekleniyor.";
+            else next[0]=tr(L"Se\u00e7ili alanda metin bekleniyor.",L"Waiting for text in the selected area.");
         }
-        if (translation) next[1]=mode==Mode::running ? translation_status() : L"\u00c7eviri burada g\u00f6r\u00fcnecek.";
+        if (translation) next[1]=mode==Mode::running ? translation_status() : tr(L"\u00c7eviri burada g\u00f6r\u00fcnecek.",L"The translation will appear here.");
         if (next==panel_status) return;
         panel_status=std::move(next);
         RECT client{};
@@ -1334,21 +1335,21 @@ struct App {
         solid(dc,{0,0,client.right,72},ui_surface);
         solid(dc,{0,71,client.right,72},ui_border);
         solid(dc,{24,20,28,52},ui_accent);
-        draw_label(dc,{40,12,right-150,60},L"Oyun \u00c7eviri Yard\u0131mc\u0131s\u0131",ui_title,ui_text);
+        draw_label(dc,{40,12,right-150,60},tr(L"Oyun \u00c7eviri Yard\u0131mc\u0131s\u0131",L"Game Translation Companion"),ui_title,ui_text);
         const LONG source_right=home_action ? right-146 : right;
-        draw_label(dc,{source_right-144,20,source_right,52},replay_mode ? L"Kay\u0131tl\u0131 video" : demo ? L"Demo" :
-            translation_simulated ? L"Chiaki \u00b7 Sim\u00fclasyon" : L"Chiaki \u00b7 Canl\u0131",
+        draw_label(dc,{source_right-144,20,source_right,52},replay_mode ? tr(L"Kay\u0131tl\u0131 video",L"Saved video") : demo ? L"Demo" :
+            translation_simulated ? tr(L"Chiaki \u00b7 Sim\u00fclasyon",L"Chiaki \u00b7 Simulation") : tr(L"Chiaki \u00b7 Canl\u0131",L"Chiaki \u00b7 Live"),
             ui_label,ui_accent,DT_RIGHT);
-        draw_label(dc,{24,79,layout.automatic.left-12,105},L"Oyun \u00f6nizlemesi",ui_heading,ui_text);
-        const auto hint=fatal_error ? fatal_error : closing ? L"Kapat\u0131l\u0131yor\u2026" :
-            replay_ended ? (displayed() ? L"Video kesiti tamamland\u0131." : L"Video g\u00f6r\u00fcnt\u00fcs\u00fc a\u00e7\u0131lamad\u0131.") :
-            local_engine && presented_readiness==0 ? L"Okuma motoru haz\u0131rlan\u0131yor\u2026" :
-            local_engine && presented_readiness==2 ? L"Okuma motoru ba\u015flat\u0131lamad\u0131." :
-            !displayed() && mode==Mode::content ? L"G\u00f6r\u00fcnt\u00fc kesildi." :
-            !displayed() ? L"G\u00f6r\u00fcnt\u00fc bekleniyor\u2026" :
-            mode==Mode::running ? L"Se\u00e7ili b\u00f6lge izleniyor." :
-            !config.regions.empty() ? L"Alan haz\u0131r. Okumay\u0131 ba\u015flat." :
-            L"Okunacak yaz\u0131lar\u0131n \u00e7evresine bir alan \u00e7iz.";
+        draw_label(dc,{24,79,layout.automatic.left-12,105},tr(L"Oyun \u00f6nizlemesi",L"Game preview"),ui_heading,ui_text);
+        const auto hint=fatal_error ? fatal_error : closing ? tr(L"Kapat\u0131l\u0131yor\u2026",L"Closing\u2026") :
+            replay_ended ? (displayed() ? tr(L"Video kesiti tamamland\u0131.",L"The video clip has finished.") : tr(L"Video g\u00f6r\u00fcnt\u00fcs\u00fc a\u00e7\u0131lamad\u0131.",L"The video could not be opened.")) :
+            local_engine && presented_readiness==0 ? tr(L"Okuma motoru haz\u0131rlan\u0131yor\u2026",L"Preparing the text reader\u2026") :
+            local_engine && presented_readiness==2 ? tr(L"Okuma motoru ba\u015flat\u0131lamad\u0131.",L"The text reader could not start.") :
+            !displayed() && mode==Mode::content ? tr(L"G\u00f6r\u00fcnt\u00fc kesildi.",L"The image was lost.") :
+            !displayed() ? tr(L"G\u00f6r\u00fcnt\u00fc bekleniyor\u2026",L"Waiting for the image\u2026") :
+            mode==Mode::running ? tr(L"Se\u00e7ili b\u00f6lge izleniyor.",L"Watching the selected area.") :
+            !config.regions.empty() ? tr(L"Alan haz\u0131r. Okumay\u0131 ba\u015flat.",L"Area ready. Start reading.") :
+            tr(L"Okunacak yaz\u0131lar\u0131n \u00e7evresine bir alan \u00e7iz.",L"Draw an area around the text to read.");
         draw_label(dc,{24,105,(has_translation?layout.automatic.left:layout.primary.left)-12,130},hint,ui_label,ui_muted);
         const RECT preview_card{24,137,right,layout.top-10};
         if (RectVisible(dc,&preview_card)) {
@@ -1362,8 +1363,8 @@ struct App {
             solid(dc,body,ui_editor);
         };
         panel(layout.english,has_translation && mode==Mode::running ? layout.confirm.left-8 : layout.english.right,
-            L"\u0130ngilizce kaynak",panel_status[0]);
-        if (has_translation) panel(layout.turkish,layout.smaller_button.left-8,L"T\u00fcrk\u00e7e",panel_status[1]);
+            tr(L"\u0130ngilizce kaynak",L"English source"),panel_status[0]);
+        if (has_translation) panel(layout.turkish,layout.smaller_button.left-8,tr(L"T\u00fcrk\u00e7e",L"Turkish"),panel_status[1]);
     }
     void paint_button(const DRAWITEMSTRUCT& item) {
         const bool disabled=(item.itemState&ODS_DISABLED)!=0, pressed=(item.itemState&ODS_SELECTED)!=0;
@@ -1395,25 +1396,25 @@ struct App {
         }
         FillRect(dc,&client,static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH))); SetTextColor(dc,RGB(240,240,240));SetBkMode(dc,TRANSPARENT);
         auto text=[&](int x,int y,const std::wstring& s,int height=20){ RECT bounds{x,y,client.right-12,y+height}; DrawTextW(dc,s.c_str(),static_cast<int>(s.size()),&bounds,DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX); };
-        text(12,8,demo?L"YAPAY DEMO - oyun g\u00f6r\u00fcnt\u00fcs\u00fc al\u0131nm\u0131yor":L"Oyun penceresi g\u00f6r\u00fcnt\u00fcs\u00fc - b\u00f6lge se\u00e7imi denemesi");
-        const auto title=mode==Mode::content ? L"ADIM 1 / 3: Oyun alan\u0131n\u0131 se\u00e7in" :
-            mode==Mode::regions ? L"ADIM 2 / 3: Altyaz\u0131 b\u00f6lgelerini se\u00e7in" : L"ADIM 3 / 3: B\u00f6lgeler izleniyor";
+        text(12,8,demo?tr(L"YAPAY DEMO - oyun g\u00f6r\u00fcnt\u00fcs\u00fc al\u0131nm\u0131yor",L"SYNTHETIC DEMO - no game image is captured"):tr(L"Oyun penceresi g\u00f6r\u00fcnt\u00fcs\u00fc - b\u00f6lge se\u00e7imi denemesi",L"Game window image - area selection test"));
+        const auto title=mode==Mode::content ? tr(L"ADIM 1 / 3: Oyun alan\u0131n\u0131 se\u00e7in",L"STEP 1 / 3: Select the game area") :
+            mode==Mode::regions ? tr(L"ADIM 2 / 3: Altyaz\u0131 b\u00f6lgelerini se\u00e7in",L"STEP 2 / 3: Select the subtitle areas") : tr(L"ADIM 3 / 3: B\u00f6lgeler izleniyor",L"STEP 3 / 3: Watching the areas");
         HFONT banner=CreateFontW(26,0,0,0,FW_BOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,DEFAULT_QUALITY,DEFAULT_PITCH,L"Segoe UI");
         const auto old_font=SelectObject(dc,banner);
         text(12,30,title,32);
         SelectObject(dc,old_font); DeleteObject(banner);
-        text(12,65,mode==Mode::content ? L"1. Fareyi bas\u0131l\u0131 tutup oyun g\u00f6r\u00fcnt\u00fcs\u00fcn\u00fcn \u00e7evresini \u00e7izin.  2. Oyun alan\u0131n\u0131 onayla d\u00fc\u011fmesine t\u0131klay\u0131n." :
-            mode==Mode::regions ? L"1. Oyun i\u00e7inde altyaz\u0131 alan\u0131n\u0131 \u00e7izin (en fazla 3).  2. Se\u00e7ilen b\u00f6lgelerle ba\u015flat d\u00fc\u011fmesine t\u0131klay\u0131n." :
-            run_events ? L"Canl\u0131: g\u00fcncel b\u00f6lge g\u00f6r\u00fcnt\u00fcs\u00fc. Son kararl\u0131: son alg\u0131lanan sabit de\u011fi\u015fim; eski kalabilir." :
-            L"\u0130zleme \u00e7al\u0131\u015f\u0131yor; hen\u00fcz kararl\u0131 de\u011fi\u015fim alg\u0131lanmad\u0131. Sabit kalan g\u00f6r\u00fcnt\u00fc yeni olay \u00fcretmez.");
-        text(12,87,L"Se\u00e7ilen altyaz\u0131 b\u00f6lgesi: "+std::to_wstring(config.regions.size())+L" / 3    |    "+(ocr?(subtitle_mode?L"Deneysel altyaz\u0131 OCR; do\u011frulanmam\u0131\u015f":L"OCR etkin (\u0130ngilizce)"):L"OCR kapal\u0131")+L"; \u00e7eviri hen\u00fcz uygulanmad\u0131.");
+        text(12,65,mode==Mode::content ? tr(L"1. Fareyi bas\u0131l\u0131 tutup oyun g\u00f6r\u00fcnt\u00fcs\u00fcn\u00fcn \u00e7evresini \u00e7izin.  2. Oyun alan\u0131n\u0131 onayla d\u00fc\u011fmesine t\u0131klay\u0131n.",L"1. Hold the mouse button and draw around the game image.  2. Click Confirm game area.") :
+            mode==Mode::regions ? tr(L"1. Oyun i\u00e7inde altyaz\u0131 alan\u0131n\u0131 \u00e7izin (en fazla 3).  2. Se\u00e7ilen b\u00f6lgelerle ba\u015flat d\u00fc\u011fmesine t\u0131klay\u0131n.",L"1. Draw the subtitle areas inside the game (up to 3).  2. Click Start with selected areas.") :
+            run_events ? tr(L"Canl\u0131: g\u00fcncel b\u00f6lge g\u00f6r\u00fcnt\u00fcs\u00fc. Son kararl\u0131: son alg\u0131lanan sabit de\u011fi\u015fim; eski kalabilir.",L"Live: current image of the area. Last stable: last detected steady change; may be old.") :
+            tr(L"\u0130zleme \u00e7al\u0131\u015f\u0131yor; hen\u00fcz kararl\u0131 de\u011fi\u015fim alg\u0131lanmad\u0131. Sabit kalan g\u00f6r\u00fcnt\u00fc yeni olay \u00fcretmez.",L"Watching; no stable change detected yet. A still image produces no new events."));
+        text(12,87,tr(L"Se\u00e7ilen altyaz\u0131 b\u00f6lgesi: ",L"Selected subtitle areas: ")+std::to_wstring(config.regions.size())+L" / 3    |    "+(ocr?(subtitle_mode?tr(L"Deneysel altyaz\u0131 OCR; do\u011frulanmam\u0131\u015f",L"Experimental subtitle OCR; not verified"):tr(L"OCR etkin (\u0130ngilizce)",L"OCR on (English)")):tr(L"OCR kapal\u0131",L"OCR off"))+tr(L"; \u00e7eviri hen\u00fcz uygulanmad\u0131.",L"; translation is not applied yet."));
         text(12,109,fatal_error ? fatal_error : message);
-        text(12,166,L"Enter: devam  |  C: oyun alan\u0131n\u0131 yeniden se\u00e7  |  R: b\u00f6lgeleri yenile  |  Backspace: son b\u00f6lgeyi sil  |  Esc: \u00e7\u0131k");
+        text(12,166,tr(L"Enter: devam  |  C: oyun alan\u0131n\u0131 yeniden se\u00e7  |  R: b\u00f6lgeleri yenile  |  Backspace: son b\u00f6lgeyi sil  |  Esc: \u00e7\u0131k",L"Enter: continue  |  C: select the game area again  |  R: reset areas  |  Backspace: remove last area  |  Esc: exit"));
         // Selection provenance only; this does not describe a later observation
         // or the independently retained subtitle presentation sample.
-        const auto profile_label=preparation_profile==OcrPreparationProfile::glyph_mask_v3 ? L"  Se\u00e7ili deneysel profil: glyph_mask_v3" :
-            preparation_profile==OcrPreparationProfile::glyph_union_v2 ? L"  Se\u00e7ili deneysel profil: glyph_union_v2" : L"";
-        text(12,186,L"G\u00f6r\u00fcnt\u00fc="+std::to_wstring(observations)+L"  Kararl\u0131 de\u011fi\u015fim="+std::to_wstring(events)+L"  Son i\u015flem (\u00b5s)="+std::to_wstring(static_cast<unsigned long long>(processing_us))+profile_label);
+        const auto profile_label=preparation_profile==OcrPreparationProfile::glyph_mask_v3 ? tr(L"  Se\u00e7ili deneysel profil: glyph_mask_v3",L"  Selected experimental profile: glyph_mask_v3") :
+            preparation_profile==OcrPreparationProfile::glyph_union_v2 ? tr(L"  Se\u00e7ili deneysel profil: glyph_union_v2",L"  Selected experimental profile: glyph_union_v2") : L"";
+        text(12,186,tr(L"G\u00f6r\u00fcnt\u00fc=",L"Images=")+std::to_wstring(observations)+tr(L"  Kararl\u0131 de\u011fi\u015fim=",L"  Stable changes=")+std::to_wstring(events)+tr(L"  Son i\u015flem (\u00b5s)=",L"  Last processing (\u00b5s)=")+std::to_wstring(static_cast<unsigned long long>(processing_us))+profile_label);
         draw_preview(dc);
         const int slot=std::max(1L,(client.right-24)/3);
         const int card=std::max(1,(slot-12)/2);
@@ -1427,8 +1428,8 @@ struct App {
                 const double scale=std::min(1.0,static_cast<double>(card)/t.width);
                 bitmap(dc,{static_cast<double>(left),static_cast<double>(client.bottom-252),t.width*scale,t.height*scale},t.pixels.data(),t.width,t.height);
             };
-            draw_card(x,live_thumbnails[i],(selection_preview?L"Donmu\u015f se\u00e7im ":L"Canl\u0131 ")+std::to_wstring(i+1));
-            draw_card(x+card+4,thumbnails[i],L"Son kararl\u0131 "+std::to_wstring(i+1));
+            draw_card(x,live_thumbnails[i],(selection_preview?tr(L"Donmu\u015f se\u00e7im ",L"Frozen selection "):tr(L"Canl\u0131 ",L"Live "))+std::to_wstring(i+1));
+            draw_card(x+card+4,thumbnails[i],tr(L"Son kararl\u0131 ",L"Last stable ")+std::to_wstring(i+1));
             const auto status=ocr_status(i);
             RECT status_bounds{x,client.bottom-137,x+status_width,client.bottom-112};
             DrawTextW(dc,status.c_str(),-1,&status_bounds,DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX);
@@ -1454,7 +1455,7 @@ LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM w, LPARAM l) noexce
                 app->ui_heading=viewer_font(18,FW_SEMIBOLD);
                 app->ui_title=viewer_font(25,FW_SEMIBOLD);
                 app->ui_edit_brush=CreateSolidBrush(ui_editor);
-                app->primary_action=CreateWindowW(L"BUTTON",L"Oyun alan\u0131n\u0131 onayla >",WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_OWNERDRAW,
+                app->primary_action=CreateWindowW(L"BUTTON",tr(L"Oyun alan\u0131n\u0131 onayla >",L"Confirm game area >"),WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_OWNERDRAW,
                     12,132,330,30,window,reinterpret_cast<HMENU>(static_cast<INT_PTR>(primary_action_id)),GetModuleHandleW(nullptr),nullptr);
                 if (!app->primary_action) return -1;
                 app->original_action_procedure=reinterpret_cast<WNDPROC>(SetWindowLongPtrW(app->primary_action,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(action_procedure)));
@@ -1484,19 +1485,19 @@ LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM w, LPARAM l) noexce
                     const auto turkish_original=SetWindowLongPtrW(app->turkish_text,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(text_procedure));
                     SetWindowLongPtrW(app->turkish_text,GWLP_USERDATA,turkish_original);
                 }
-                app->confirm_action=CreateWindowW(L"BUTTON",L"Metni \u00e7evir",WS_CHILD|WS_TABSTOP|BS_OWNERDRAW,
+                app->confirm_action=CreateWindowW(L"BUTTON",tr(L"Metni \u00e7evir",L"Translate text"),WS_CHILD|WS_TABSTOP|BS_OWNERDRAW,
                     348,132,190,30,window,reinterpret_cast<HMENU>(static_cast<INT_PTR>(confirm_action_id)),GetModuleHandleW(nullptr),nullptr);
                 if(!app->confirm_action) return -1;
                 app->original_confirm_procedure=reinterpret_cast<WNDPROC>(SetWindowLongPtrW(app->confirm_action,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(action_procedure)));
-                app->automatic_toggle=CreateWindowW(L"BUTTON",L"Otomatik \u00e7eviri: KAPALI",WS_CHILD|WS_TABSTOP|BS_OWNERDRAW,
+                app->automatic_toggle=CreateWindowW(L"BUTTON",tr(L"Otomatik \u00e7eviri: KAPALI",L"Auto-translate: OFF"),WS_CHILD|WS_TABSTOP|BS_OWNERDRAW,
                     544,132,250,30,window,reinterpret_cast<HMENU>(static_cast<INT_PTR>(automatic_toggle_id)),GetModuleHandleW(nullptr),nullptr);
                 if(!app->automatic_toggle) return -1;
-                app->smaller_text=CreateWindowW(L"BUTTON",L"Yaz\u0131 -",WS_CHILD|WS_TABSTOP|BS_OWNERDRAW,
+                app->smaller_text=CreateWindowW(L"BUTTON",tr(L"Yaz\u0131 -",L"Text -"),WS_CHILD|WS_TABSTOP|BS_OWNERDRAW,
                     0,0,1,1,window,reinterpret_cast<HMENU>(static_cast<INT_PTR>(smaller_text_id)),GetModuleHandleW(nullptr),nullptr);
-                app->larger_text=CreateWindowW(L"BUTTON",L"Yaz\u0131 +",WS_CHILD|WS_TABSTOP|BS_OWNERDRAW,
+                app->larger_text=CreateWindowW(L"BUTTON",tr(L"Yaz\u0131 +",L"Text +"),WS_CHILD|WS_TABSTOP|BS_OWNERDRAW,
                     0,0,1,1,window,reinterpret_cast<HMENU>(static_cast<INT_PTR>(larger_text_id)),GetModuleHandleW(nullptr),nullptr);
                 if (!app->smaller_text || !app->larger_text) return -1;
-                if (app->from_home) app->home_action=CreateWindowW(L"BUTTON",L"\u2039  Ana ekran",WS_CHILD|WS_TABSTOP|BS_OWNERDRAW,
+                if (app->from_home) app->home_action=CreateWindowW(L"BUTTON",tr(L"\u2039  Ana ekran",L"\u2039  Home"),WS_CHILD|WS_TABSTOP|BS_OWNERDRAW,
                     0,0,1,1,window,reinterpret_cast<HMENU>(static_cast<INT_PTR>(home_id)),GetModuleHandleW(nullptr),nullptr);
                 app->layout_text();
                 if(!SetTimer(window,2,30,nullptr)) return -1;
@@ -1617,7 +1618,7 @@ LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM w, LPARAM l) noexce
             app->clear_outputs();
             app->dragging = false;
             ReleaseCapture();
-            app->fatal_error = L"Aray\u00fcz hatas\u0131: i\u015flem durduruldu. Esc ile \u00e7\u0131k\u0131n";
+            app->fatal_error = tr(L"Aray\u00fcz hatas\u0131: i\u015flem durduruldu. Esc ile \u00e7\u0131k\u0131n",L"Interface error: stopped. Press Esc to exit");
             app->sync_action();
             InvalidateRect(window, nullptr, FALSE);
         }
@@ -2954,6 +2955,7 @@ int main(int argc,char** argv) {
                     "Live: --live (requires --ocr-subtitle-mode, local OCR and translation; automatic Turkish caption over the game).\n"
                     "Keep lines and translations locally: --store <absolute-directory> (requires --live).\n"
                     "Live caption size: --caption <0|50..200> percent; 0 hides it. --home adds a return button.\n"
+                    "Interface language: --language <tr|en> (default tr). Captions stay Turkish.\n"
                     "Optional --measure-translation emits text-free viewer stage timings on orderly close.\n"
                     "Requires an OCR-enabled build and an explicitly verified engine/model. No engine discovery.\n"
                     "Draw one region directly, then start; R/C: reselect; S: scene boundary; Esc: close. No saved images/settings.\n";
@@ -3002,6 +3004,11 @@ int main(int argc,char** argv) {
             else if(f=="--measure-translation"&&!measure_translation) measure_translation=true;
             else if(f=="--live"&&!live) live=true;
             else if(f=="--home"&&!from_home) from_home=true;
+            else if(f=="--language") {
+                const std::string_view value=++i<argc?argv[i]:"";
+                if(value!="tr" && value!="en") throw std::invalid_argument("Language must be tr or en");
+                ui_language=value=="en"?UiLanguage::english:UiLanguage::turkish;
+            }
             else if(f=="--store" && store.empty()) {
                 if(++i>=argc) throw std::invalid_argument("Missing store directory");
                 store=wide_values[i];
@@ -3257,7 +3264,7 @@ int main(int argc,char** argv) {
 #endif
         if(!app.demo && !app.replay_mode){const auto target=verify_target(pid,hwnd);runtime.result=RoInitialize(RO_INIT_MULTITHREADED);if(FAILED(runtime.result))throw std::runtime_error("WinRT initialization failed");app.source=std::make_unique<companion::windows::WindowCaptureSource>(reinterpret_cast<std::uintptr_t>(target),companion::windows::CaptureBounds{},pid);app.source->start();if(live){app.caption_target=target;app.caption_hidden=!caption_percent;app.caption=std::make_unique<CaptionOverlay>(caption_percent?caption_percent:100);}}
         WNDCLASSW wc{};wc.lpfnWndProc=procedure;wc.hInstance=GetModuleHandleW(nullptr);wc.lpszClassName=L"CompanionRegionsDebugM3";wc.hCursor=LoadCursorW(nullptr,MAKEINTRESOURCEW(32515));if(!RegisterClassW(&wc))throw std::runtime_error("Window class registration failed");
-        if(!CreateWindowW(wc.lpszClassName,L"Oyun \u00c7eviri Yard\u0131mc\u0131s\u0131",WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,CW_USEDEFAULT,CW_USEDEFAULT,1080,850,nullptr,nullptr,wc.hInstance,&app))throw std::runtime_error("Window creation failed");
+        if(!CreateWindowW(wc.lpszClassName,tr(L"Oyun \u00c7eviri Yard\u0131mc\u0131s\u0131",L"Game Translation Companion"),WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,CW_USEDEFAULT,CW_USEDEFAULT,1080,850,nullptr,nullptr,wc.hInstance,&app))throw std::runtime_error("Window creation failed");
         ShowWindow(app.window,SW_SHOW);UpdateWindow(app.window);
         if(self){single_selection_test(app);self_test(app);three_region_ocr_test(app);subtitle_ui_test(app);
             translation_ui_test(app,measure_translation);recreate_window(app);ocr_self_test(app);return 0;}

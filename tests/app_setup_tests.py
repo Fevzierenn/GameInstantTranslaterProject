@@ -87,6 +87,11 @@ class SetupTests(unittest.TestCase):
         for text in ('Oyun &lt;1&gt;', '&lt;b&gt;a\nb', 'çeviri', '2 replik', '0,3 sn', 'Yetişmedi'):
             self.assertIn(text, page)
         self.assertNotIn('<b>', page)
+        english = Path(app_setup.history('p1', 'en')['page']).read_text('utf-8')
+        for text in ('<html lang="en">', 'çeviri', 'Lines: 2', '0.3 s', 'Too late', 'Line history'):
+            self.assertIn(text, english)
+        self.assertNotIn('Yetişmedi', english)
+        self.assertRaises(ValueError, app_setup.history, 'p1', 'de')
         app_setup.forget('p1')
         self.assertEqual([item.name for item in directory.iterdir()], ['name.txt'])
 

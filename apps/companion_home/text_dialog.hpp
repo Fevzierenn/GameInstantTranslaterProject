@@ -1,4 +1,5 @@
 #pragma once
+#include "../ui_language.hpp"
 #include <windows.h>
 #include <dwmapi.h>
 #include <optional>
@@ -43,8 +44,8 @@ private:
         edit_ = add(L"EDIT", value.c_str(), WS_TABSTOP | WS_BORDER | (lines_ ? ES_MULTILINE | ES_WANTRETURN | ES_AUTOVSCROLL
             : ES_AUTOHSCROLL), 0, {20, 24 + hint_height, width - 20, lines_ ? height - 68 : 56 + hint_height}, look_.body);
         SendMessageW(edit_, EM_SETLIMITTEXT, lines_ ? 20000 : 60, 0);
-        add(L"BUTTON", L"Vazgeç", WS_TABSTOP | BS_OWNERDRAW, IDCANCEL, {width - 240, height - 52, width - 136, height - 16}, look_.body);
-        add(L"BUTTON", L"Kaydet", WS_TABSTOP | BS_OWNERDRAW, IDOK, {width - 124, height - 52, width - 20, height - 16}, look_.body);
+        add(L"BUTTON", tr(L"Vazgeç", L"Cancel"), WS_TABSTOP | BS_OWNERDRAW, IDCANCEL, {width - 240, height - 52, width - 136, height - 16}, look_.body);
+        add(L"BUTTON", tr(L"Kaydet", L"Save"), WS_TABSTOP | BS_OWNERDRAW, IDOK, {width - 124, height - 52, width - 20, height - 16}, look_.body);
         EnableWindow(owner, FALSE);
         ShowWindow(window_, SW_SHOW);
         SetFocus(edit_);
@@ -91,7 +92,7 @@ private:
             SetBkMode(item.hDC, TRANSPARENT);
             SetTextColor(item.hDC, save ? look_.field : look_.text);
             RECT box = item.rcItem;
-            DrawTextW(item.hDC, save ? L"Kaydet" : L"Vazgeç", -1, &box, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            DrawTextW(item.hDC, save ? tr(L"Kaydet", L"Save") : tr(L"Vazgeç", L"Cancel"), -1, &box, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
             SelectObject(item.hDC, old_fill); SelectObject(item.hDC, old_pen); SelectObject(item.hDC, old_font);
             DeleteObject(fill); DeleteObject(pen);
             return TRUE;

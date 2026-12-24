@@ -17,6 +17,7 @@ From the command line, draw the subtitle area and start. `-Region x,y,w,h` (1920
 
 ## Games, Lines and Installer
 
+- The interface is Turkish or English (`language` in `app.ini`, switched on the home screen, passed to the viewer as `--language`). Settings saved before this choice stay Turkish; otherwise the Windows language decides. The translation target is always Turkish.
 - Each game has `config/local/profiles/p<N>/`: `name.txt`, `region.txt`, `terms.txt`, `history.tsv`, `memory.tsv`. The first start creates `p1` ("Genel") from the old saved area.
 - `TranslationMemory` and `LineHistory` (`line_store.hpp`) write the two TSV files when the viewer gets `--store <directory>`; `tools/line_records.py` reads them and renders the history page. History delay runs from the first read of a new text to its display, so it excludes the wait for that first read. `missed` means the text left before a translation was shown. Text that OCR never read is not recorded.
 - `tools/translation_terms.py` protects names with DeepL's ignored XML tags; `name = karşılık` fixes a translation. Terms enter the provider fingerprint through `deepl-live.json`, so other tools keep the plain configuration. Changing a term forgets only remembered lines that contain it.
@@ -52,7 +53,8 @@ The older `tesseract` and `local` engines and the launcher defaults are unchange
 | GTA replay twice with `--store`, 18 s | 7 of 7 lines stored; second run all from memory, p50 307 ms then 97 ms |
 | Names in real DeepL requests | kept, with correct Turkish suffixes; protected text was not billed |
 | Installer test | install, OCR, start, upgrade and uninstall passed; user data kept |
-| Full CTest | 114/114 Debug and Release |
+| English interface | home, names dialog, demo viewer with local OCR checked by screenshot |
+| Full CTest | 115/115 Debug and Release |
 
 Limits: references are assistant annotations; the 19 cases were seen during development. Timings are host frame to window control, not physical display. Caption placement, focus and clipping were checked in an isolated window, not visually over a captured game. Subtitle coverage was reviewed from screenshots, not counted. Small stylized world text remains unreliable.
 
