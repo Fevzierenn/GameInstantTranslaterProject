@@ -1,6 +1,6 @@
 # Game Translation Companion
 
-Live Turkish captions for English PS5 games on Windows: chiaki-ng window -> capture -> local OCR -> DeepL -> caption over the game. The product is the home screen (`Baslat.cmd`), which starts the live viewer.
+Live Turkish captions for English PS5 games on Windows: chiaki-ng window -> capture -> local OCR -> DeepL -> caption over the game. The product is the home screen (`starter.cmd`), which starts the live viewer.
 
 Read `docs/current-state.md` before changing code: it holds the current status, measurements and open work. Most other files in `docs/` record past experiments; check them against the code before relying on them.
 
@@ -14,7 +14,7 @@ ctest --preset debug -R live_text_tests     # one test
 ```
 
 - Pass both options when configuring a new build folder. They are off by default, and without them the OCR adapter, video replay and many tests are left out.
-- Run the full tests in `debug` and `release` before reporting native or worker changes as done. `Baslat.cmd` starts the `release` build.
+- Run the full tests in `debug` and `release` before reporting native or worker changes as done. `starter.cmd` starts the `release` build.
 - Try the live pipeline without a PS5: `powershell -NoProfile -File tools/start-live-ocr.ps1 -Live -ReplayVideo <video>`. This uses DeepL quota.
 - Build the installer: see `packaging/README.md`.
 

@@ -7,7 +7,7 @@ Updated: 2026-12-24. Turkish conversation; English engineering files. This miles
 Live mode works end to end. On 2026-12-24 the user ran it on a real PS5/Chiaki session (about 7 minutes, 74 stable text events, no error in the log) and reported it as sufficient. No accuracy or delay was measured there. Everything under Games, Lines and Installer was added afterwards and checked only on saved video and a generated stand-in window.
 
 ```powershell
-.\Baslat.cmd                                                   # Home screen (build/release/oyun_ceviri.exe)
+.\starter.cmd                                                  # Home screen (build/release/oyun_ceviri.exe)
 powershell -NoProfile -File tools/start-live-ocr.ps1 -Live -ReplayVideo <video> -ReplayStart 60
 ```
 

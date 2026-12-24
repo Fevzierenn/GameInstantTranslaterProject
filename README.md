@@ -55,7 +55,7 @@ ctest --preset release
 ## Usage
 
 1. Open chiaki-ng and connect to your PS5.
-2. Run `Baslat.cmd`.
+2. Run `starter.cmd`.
 3. On first use, paste your DeepL key under **Ayarlar** (Settings) and click **Kaydet** (Save).
 4. Choose your game or add it, and optionally list names under **İsim sözlüğü** (Names).
 5. Click **Oyunu çevir** (Translate game) and draw a box around the subtitle area.
