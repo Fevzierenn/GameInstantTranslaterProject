@@ -1,6 +1,6 @@
 # Real-Engine Generated Fixture Verification
 
-Date: 2026-10-28. Status: step 3 passed. Evidence is generated offscreen English text, not PS5 imagery. The user authorized continuing after the step 1/2 checkpoint; push was subsequently deferred explicitly. Local checkpoint `0cf9178` contains steps 1/2; this step adds the real-engine harness and supply evidence.
+Date: 2026-10-28. Status: step 3 passed. Evidence is generated offscreen English text, not PS5 imagery. The user authorized continuing after the step 1/2 checkpoint; push was subsequently deferred explicitly. Local checkpoint `c864f17` contains steps 1/2; this step adds the real-engine harness and supply evidence.
 
 ## Supply and Provenance
 

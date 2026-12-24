@@ -29,7 +29,7 @@ The sequencing below lets product integration progress with deterministic fixtur
 
 **Owner and files.** The latency owner works in the local OCR provider, its streaming child, the fixture CLI and their tests. Coordinate any runtime file overlap with P1.
 
-- The native `--measure` command and baseline measurements landed in `c4bf847`. Reuse them for comparison.
+- The native `--measure` command and baseline measurements landed in `792496e`. Reuse them for comparison.
 - Instrument child integrity checks, detection and recognition separately before choosing an optimization. Compare before/after on identical inputs and confirm unchanged text, failure semantics, cleanup and current integrity/deadline behavior. Use the existing model/configuration first.
 - Exit evidence consists of a reproducible numeric report with p50/p95/max, hardware, profile, build and run scope. If no safe speedup is found, record where the time goes and carry the measured result into P4. Record pending and failed observations alongside successful latencies.
 
@@ -37,7 +37,7 @@ The sequencing below lets product integration progress with deterministic fixtur
 
 **Owner and files.** Start in tools/ocr_fidelity_audit.py, separate offline candidates, tests/ocr_fidelity_audit_tests.py and OCR evidence docs. Keep benchmark media, references and outputs under ignored build/. Coordinate before editing the native provider or its frozen model files.
 
-- Reuse the frozen selected-region set from `7a8969a`. Both profiles tied on exact items and both upscale candidates regressed. Keep images, coordinates, review rules and baseline results fixed for comparison. Extend coverage with reserved cases where needed, including readable small/stylized labels, numbers, repeated text, blanks, edge cases and short transitions. Add confirmed PS5 captures when available.
+- Reuse the frozen selected-region set from `887402a`. Both profiles tied on exact items and both upscale candidates regressed. Keep images, coordinates, review rules and baseline results fixed for comparison. Extend coverage with reserved cases where needed, including readable small/stylized labels, numbers, repeated text, blanks, edge cases and short transitions. Add confirmed PS5 captures when available.
 - Compare the existing engine/profiles on the same ROI. Audit missed and extra items, exact visible text, character/word edits and formatting, including punctuation, repeated text and numbers. Mark a predicted output over an incompletely annotated area as unjudged where appropriate. Reuse previous negative experiments and preserve all existing baseline data.
 - Test targeted detection/layout improvements where the reference shows a miss. Preserve the full selected rectangle and raw output. Avoid guessing clipped text and dropping visible items by category or confidence. During evaluation, record any extra or conflicting OCR output and the resulting latency.
 - Exit evidence includes the full-reference comparison, per-case failures and the proposed supported profile. A candidate must improve the priority misses without introducing hidden losses or material regressions. Every known omission on a readable in-scope region remains open for the complete-reading promise. User acceptance applies to the supported game/region profile after P4/P5.
@@ -46,7 +46,7 @@ The sequencing below lets product integration progress with deterministic fixtur
 
 **Owner and files.** The portable contract is in `include/companion/translation.hpp` and `src/core/translation_scheduler.cpp`. The native Windows adapter is in `src/adapters/windows/deepl_worker_provider.cpp`, with fake-worker coverage in `tests/deepl_worker_provider_tests.cpp`. The `regions_debug` integration belongs to P3.
 
-- The bounded scheduler and warm bridge landed in `8404006`. The real smoke test passed 2/2 synthetic sources, recorded in `c1d7930`.
+- The bounded scheduler and warm bridge landed in `4ff4b10`. The real smoke test passed 2/2 synthetic sources, recorded in `d2763ca`.
 - Newly accepted requests now publish an empty pending view for the new observation. A matching completion restores Turkish text, including identical output and cache hits. The fake-worker regression checks that an accepted second source immediately drops the first source's text and display metadata.
 - Reuse confirmed-source and opt-in automatic admissions. Keep automatically read sources out of confirmed history. Carry the provider fingerprint setup and worker readiness behavior into P3/P6.
 
@@ -54,7 +54,7 @@ The sequencing below lets product integration progress with deterministic fixtur
 
 **Owner and files.** `apps/regions_debug/main.cpp` and its app-owned UI fixtures, plus the launcher seam in `tools/start-live-ocr.ps1`.
 
-- The viewer wiring landed in `a315838`: a TranslationScheduler beside the OCR scheduler with the same session/region-generation binding, separate multiline English/Turkish areas, review-then-confirm submission, an explicit Turkish opt-in for automatic admission (12-byte floor; stale or ineligible sources clear the old Turkish), launch-bound context display, invalidation on reselection/source loss/stop/close, and Turkish typed error copy while OCR stays usable.
+- The viewer wiring landed in `1243131`: a TranslationScheduler beside the OCR scheduler with the same session/region-generation binding, separate multiline English/Turkish areas, review-then-confirm submission, an explicit Turkish opt-in for automatic admission (12-byte floor; stale or ineligible sources clear the old Turkish), launch-bound context display, invalidation on reselection/source loss/stop/close, and Turkish typed error copy while OCR stays usable.
 - Follow-up fixes separate consecutive confirmations on one observation by advancing `source_revision` per distinct normalized text. Returning to the raw text creates a new revision, identical re-confirmation uses the equivalence path, and rejected submissions retain their rejected status. The generated fixture asserts that A's late reply never appears after B and that a manual source change clears instantly with the late reply discarded.
 - Manual source changes are detected against the raw OCR behind the approved translation. The approved edit stays separate. The generated fixture checks that repeated raw OCR neither cancels the pending corrected translation nor clears its displayed result.
 - The launcher maps `-TranslationEngine none|simulated|deepl` onto the viewer's five DeepL flags with a config-derived interpreter and context and an offline fingerprint; `-ValidateOnly` checks prerequisites without a window, capture or API call. See [launcher contract](live-translation-launch.md).
