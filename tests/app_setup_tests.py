@@ -20,7 +20,8 @@ class SetupTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.key = Path(directory.name) / 'credentials/key.txt'
         self.config = Path(directory.name) / 'deepl.json'
-        for target, name, value in ((worker, 'KEY_FILE', self.key), (app_setup, 'CONFIG', self.config)):
+        for target, name, value in ((worker, 'KEY_FILE', self.key), (app_setup, 'CONFIG', self.config),
+                                    (app_setup, 'PROFILES', Path(directory.name) / 'profiles')):
             patch = mock.patch.object(target, name, value)
             patch.start()
             self.addCleanup(patch.stop)
@@ -52,6 +53,42 @@ class SetupTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'credential_invalid'):
             app_setup.save_key(b'too short')
         self.assertEqual((self.key.read_bytes(), self.config.read_bytes()), before)
+
+    def test_terms_belong_to_one_game(self):
+        self.save(FREE_KEY)
+        plain = app_setup.status()['fingerprint']
+        self.assertEqual(app_setup.status('p1')['fingerprint'], plain)
+        self.assertEqual(app_setup.save_terms('p1', 'Dutch\r\nbounty = ödül\n# note\n'.encode()), {'terms': 2})
+        status = app_setup.status('p1')
+        self.assertNotEqual(status['fingerprint'], plain)
+        self.assertEqual(worker.load_config(status['config'])['terms'], [['Dutch', ''], ['bounty', 'ödül']])
+        self.assertEqual({app_setup.status()['fingerprint'], app_setup.status('p2')['fingerprint']}, {plain})
+        for name in ('../p1', 'p', ''):
+            with self.assertRaises(ValueError):
+                app_setup.profile(name)
+
+    def test_changed_term_forgets_only_affected_lines(self):
+        memory = app_setup.PROFILES / 'p1/memory.tsv'
+        app_setup.save_terms('p1', b'Micah')
+        lines = [b'Hi Micah.\ta\n', b'A Bounty!\tb\n', b'Get down!\tc\n']
+        memory.write_bytes(b''.join(lines))
+        app_setup.save_terms('p1', 'Micah\nbounty = ödül'.encode())
+        self.assertEqual(memory.read_bytes(), lines[0] + lines[2])
+        app_setup.save_terms('p1', 'bounty = ödül'.encode())
+        self.assertEqual(memory.read_bytes(), lines[2])
+
+    def test_history_page_escapes_and_forget_removes(self):
+        directory = app_setup.PROFILES / 'p1'
+        directory.mkdir(parents=True)
+        (directory / 'name.txt').write_text('Oyun <1>', encoding='utf-8')
+        (directory / 'history.tsv').write_bytes(
+            '1700000000000\t300\tdeepl\t<b>a\\nb\tçeviri\n1700000001000\t0\tmissed\tlate\t\nbroken\n'.encode())
+        page = Path(app_setup.history('p1')['page']).read_text('utf-8')
+        for text in ('Oyun &lt;1&gt;', '&lt;b&gt;a\nb', 'çeviri', '2 replik', '0,3 sn', 'Yetişmedi'):
+            self.assertIn(text, page)
+        self.assertNotIn('<b>', page)
+        app_setup.forget('p1')
+        self.assertEqual([item.name for item in directory.iterdir()], ['name.txt'])
 
 
 if __name__ == '__main__':

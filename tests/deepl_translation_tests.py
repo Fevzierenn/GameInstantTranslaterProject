@@ -18,6 +18,7 @@ import context_translation_worker as common
 import deepl_translation_provider as provider
 import deepl_translation_worker as worker
 import deepl_winhttp as native
+import translation_terms
 from local_translation_provider_tests import request
 
 
@@ -148,6 +149,26 @@ class DeepLContracts(unittest.TestCase):
             self.assertEqual(result['billed_characters'], 18)
             self.assertEqual(result['model_type_used'], 'quality_optimized')
             self.assertEqual(http.call_count, 1)
+
+    def test_terms_are_protected_and_plain_lines_unchanged(self):
+        terms = [['Dutch', ''], ['bounty', 'ödül'], ['Van der Linde', '']]
+        for source, marked in [
+                ('Dutch & a Bounty', '<x>Dutch</x> &amp; a <x>ödül</x>'), ('VAN DER\nLINDE!', '<x>VAN DER\nLINDE</x>!'),
+                ('dutch', None), ('Dutchman < 3', None)]:
+            self.assertEqual(translation_terms.mark(source, terms), marked)
+        self.assertEqual(translation_terms.unmark('<x>Dutch</x>’ı &amp; &lt;3'), 'Dutch’ı & <3')
+        self.assertIsNone(translation_terms.mark('anything', []))
+        cfg = config(); value = bound({**cfg, 'terms': [['Hide', '']]})
+        source = value['source_text']
+        for terms in ([[source.split()[0], '']], [['Absent', '']]):
+            changed = {**cfg, 'terms': terms}
+            self.assertNotEqual(worker.fingerprint(changed), worker.fingerprint(cfg))
+            reply = success(); reply['translations'][0]['text'] = '<x>A</x> &amp; b'
+            with patch.object(worker, 'read_key', return_value='fake-token'), patch.object(worker, 'http_json', return_value=reply) as http:
+                text = worker.infer(changed, bound(changed))['translation_text']
+            body, protected = http.call_args.args[0], terms[0][0] != 'Absent'
+            self.assertEqual(body.get('ignore_tags'), ['x'] if protected else None)
+            self.assertEqual(text, 'A & b' if protected else '<x>A</x> &amp; b')
 
     def test_actual_model_best_effort_recorded_not_retried(self):
         cfg = config()

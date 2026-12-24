@@ -56,6 +56,8 @@ public:
         SetWindowPos(window_, HWND_TOPMOST, left, top, box_width, box_height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
         InvalidateRect(window_, nullptr, FALSE);
     }
+    int percent() const { return percent_; }
+    void set_percent(int percent) { percent_ = percent; } // Applied by the next update.
     void hide() {
         if (visible_) ShowWindow(window_, SW_HIDE);
         visible_ = false;

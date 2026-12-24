@@ -20,6 +20,7 @@ add_library(companion_core
     src/core/ocr_scheduler.cpp
     src/core/translation_scheduler.cpp
     src/core/live_text.cpp
+    src/core/line_store.cpp
     src/core/subtitle_preparation.cpp
     src/core/subtitle_presentation.cpp
     src/adapters/mock/mock_frame_source.cpp)
@@ -39,6 +40,10 @@ if(BUILD_TESTING)
     target_link_libraries(live_text_tests PRIVATE companion_core)
     companion_warnings(live_text_tests)
     add_test(NAME live_text_tests COMMAND live_text_tests)
+    add_executable(line_store_tests tests/line_store_tests.cpp)
+    target_link_libraries(line_store_tests PRIVATE companion_core)
+    companion_warnings(line_store_tests)
+    add_test(NAME line_store_tests COMMAND line_store_tests)
     add_test(NAME debug_cli_smoke COMMAND debug_cli)
     add_executable(region_pipeline_tests tests/region_pipeline_tests.cpp)
     target_link_libraries(region_pipeline_tests PRIVATE companion_core)
@@ -308,7 +313,7 @@ if(WIN32 AND COMPANION_BUILD_WINDOWS_CAPTURE)
     target_compile_features(oyun_ceviri PRIVATE cxx_std_20)
     target_compile_definitions(oyun_ceviri PRIVATE UNICODE NOMINMAX _WIN32_WINNT=0x0A00)
     target_compile_options(oyun_ceviri PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
-    target_link_libraries(oyun_ceviri PRIVATE user32 gdi32 comdlg32 dwmapi)
+    target_link_libraries(oyun_ceviri PRIVATE user32 gdi32 shell32 comdlg32 dwmapi)
     companion_warnings(oyun_ceviri)
     if(MINGW)
         # Started by double-click, where the compiler's DLLs are not on PATH.

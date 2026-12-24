@@ -23,6 +23,7 @@ LiveTextAction LiveTextGate::observe(const std::string& text, TimePoint now) {
     }
     if (!unstable_since_) { unstable_since_ = now; }
     if (!repeated && now - *unstable_since_ < options_.unstable_limit) { return LiveTextAction::none; }
+    first_seen_ = *unstable_since_;
     unstable_since_.reset();
     current_ = text;
     refreshed_at_ = now;
@@ -36,8 +37,9 @@ bool has_translatable_letters(const std::string& text) {
     });
 }
 
-LiveTranslationProvider::LiveTranslationProvider(std::unique_ptr<TranslationProvider> inner, std::size_t capacity)
-    : inner_(std::move(inner)), capacity_(capacity) {
+LiveTranslationProvider::LiveTranslationProvider(std::unique_ptr<TranslationProvider> inner, std::size_t capacity,
+    std::unique_ptr<TranslationMemory> memory)
+    : inner_(std::move(inner)), capacity_(capacity), memory_(std::move(memory)) {
     if (!inner_ || !capacity_) { throw std::invalid_argument("Invalid translation cache"); }
 }
 void LiveTranslationProvider::remember(const TranslationInput& input) {
@@ -65,6 +67,14 @@ TranslationResult LiveTranslationProvider::translate(const TranslationInput& inp
         remember(input);
         return result;
     }
+    if (const auto known = memory_ ? memory_->find(input.source_text) : std::nullopt) {
+        TranslationResult result{input.identity, TranslationStatus::success, *known};
+        result.from_cache = true;
+        entries_.push_front({input.source_text, result});
+        if (entries_.size() > capacity_) { entries_.pop_back(); }
+        remember(input);
+        return result;
+    }
     auto request = input;
     for (const auto& line : recent_) {
         if (line.sample_id != input.sample_id) { request.context.push_back(line); }
@@ -73,6 +83,7 @@ TranslationResult LiveTranslationProvider::translate(const TranslationInput& inp
     if (result.status == TranslationStatus::success && result.identity == input.identity) {
         entries_.push_front({input.source_text, result});
         if (entries_.size() > capacity_) { entries_.pop_back(); }
+        if (memory_) { memory_->remember(input.source_text, result.text_utf8); }
     }
     remember(input);
     return result;

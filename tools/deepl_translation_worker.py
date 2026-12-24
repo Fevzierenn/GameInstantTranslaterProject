@@ -8,6 +8,7 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import deepl_winhttp
+import translation_terms
 
 from context_translation_worker import (SENT_FIELDS, digest, valid_text, pairs,
                                         request_fingerprint, validate_request)
@@ -60,7 +61,7 @@ def load_config(path):
     config = json.loads(raw, object_pairs_hook=pairs)
     required = {'schema_version', 'python_executable', 'provider_kind', 'endpoint',
                 'model_type', 'key_file', 'developer_trial_confirmed'}
-    if not isinstance(config, dict) or not required <= set(config) <= required | {'transport', 'context'} or type(config['schema_version']) is not int or config['schema_version'] != 1 or config['provider_kind'] != 'deepl':
+    if not isinstance(config, dict) or not required <= set(config) <= required | {'transport', 'context', 'terms_file'} or type(config['schema_version']) is not int or config['schema_version'] != 1 or config['provider_kind'] != 'deepl':
         raise ValueError('config_schema')
     if config.get('transport', 'oneshot') not in {'oneshot', 'persistent'}:
         raise ValueError('config_schema')
@@ -74,11 +75,18 @@ def load_config(path):
     key = Path(config['key_file'])
     if not key.is_absolute() or key.resolve() != KEY_FILE.resolve():
         raise ValueError('credential_path')
+    if 'terms_file' in config:
+        terms = Path(config['terms_file'])
+        if not terms.is_absolute():
+            raise ValueError('config_schema')
+        # Read once: the fingerprint and every request use the same terms.
+        config['terms'] = translation_terms.load(terms)
     return config
 
 
 def fingerprint(config):
-    return digest({'adapter': 'deepl_context_v1', 'provider_kind': 'deepl',
+    terms = {'terms': config['terms'], 'terms_policy': 'xml_ignore_v1'} if config.get('terms') else {}
+    return digest({**terms, 'adapter': 'deepl_context_v1', 'provider_kind': 'deepl',
                    'endpoint': config['endpoint'], 'model_type': config['model_type'],
                    'source_language': 'EN', 'target_language': 'TR', 'text_items': 1,
                    'context_policy': 'earlier-confirmed-original-same-scene-v1',
@@ -196,12 +204,20 @@ def infer(config, request):
     request = prepare_request(config, request)
     key = read_key(config)
     started = time.monotonic()
-    result = http_json(request_body(request['source_text'], request['sent_context'], config['model_type']), key, config['endpoint'])
+    marked = translation_terms.mark(request['source_text'], config.get('terms', []))
+    body = request_body(marked or request['source_text'], request['sent_context'], config['model_type'])
+    if marked:
+        body.update(tag_handling='xml', ignore_tags=[translation_terms.TAG])
+        while len(encode_body(body)) > MAX_BODY and body['context']:
+            body['context'] = body['context'].partition('\n')[2]
+    result = http_json(body, key, config['endpoint'])
     translations = result.get('translations')
     if not isinstance(translations, list) or len(translations) != 1 or not isinstance(translations[0], dict):
         raise ValueError('invalid_output')
     translation = translations[0]
     text = output_text(translation.get('text'))
+    if marked:
+        text = output_text(translation_terms.unmark(text))
     model = translation.get('model_type_used')
     if not isinstance(model, str) or model not in ACTUAL_MODEL_TYPES:
         raise ValueError('protocol_error')

@@ -16,6 +16,7 @@ void gate_tests() {
     check(gate.observe("", at(0)) == Action::none, "Initial blank acted");
     check(gate.observe("Get down!", at(100)) == Action::none, "Single read submitted");
     check(gate.observe("Get down!", at(200)) == Action::submit, "Agreeing reads withheld");
+    check(gate.first_seen() == at(100), "First sight not kept");
     check(gate.observe("Get down!", at(300)) == Action::none, "Repeated text resubmitted");
     check(gate.observe("Get down!", at(1200)) == Action::refresh, "Visible text not refreshed");
     check(gate.observe("Get dovn!", at(1300)) == Action::none, "One-frame misread submitted");

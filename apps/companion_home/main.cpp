@@ -1,14 +1,17 @@
 // Home screen: pick a source, manage settings, then run the viewer as a child.
 // The window thread owns all state; helper processes run on a worker thread
 // and report back with a posted message.
+#include "text_dialog.hpp"
 #include <windows.h>
 #include <commdlg.h>
 #include <dwmapi.h>
+#include <shellapi.h>
 #include <algorithm>
 #include <array>
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <iterator>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -23,8 +26,11 @@ constexpr COLORREF background = RGB(15, 20, 30), surface = RGB(23, 31, 45), rais
     accent = RGB(126, 230, 190), warning = RGB(250, 204, 120);
 constexpr int width = 860, height = 640;
 constexpr UINT helper_done = WM_APP + 1;
-enum Id { id_game = 101, id_video, id_key, id_save, id_small, id_medium, id_large, id_caption, id_region };
-enum class Job { status, usage, save_key };
+enum Id { id_game = 101, id_video, id_key, id_save, id_small, id_medium, id_large, id_caption, id_region,
+    id_record, id_profile, id_terms, id_history };
+enum MenuItem { menu_add = 1, menu_rename, menu_forget, menu_delete, menu_first_profile = 100 };
+enum class Job { status, usage, save_key, save_terms, history, forget };
+constexpr std::array caption_percents{L"75", L"100", L"140"};
 struct HelperResult { Job job; Values values; };
 
 struct Handle {
@@ -38,6 +44,22 @@ std::wstring widen(const std::string& value) {
     std::wstring result(static_cast<std::size_t>(size), L'\0');
     MultiByteToWideChar(CP_UTF8, 0, value.data(), static_cast<int>(value.size()), result.data(), size);
     return result;
+}
+std::string narrow(const std::wstring& value) {
+    const int size = WideCharToMultiByte(CP_UTF8, 0, value.data(), static_cast<int>(value.size()), nullptr, 0, nullptr, nullptr);
+    std::string result(static_cast<std::size_t>(size), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, value.data(), static_cast<int>(value.size()), result.data(), size, nullptr, nullptr);
+    return result;
+}
+std::wstring read_text(const fs::path& path) {
+    std::ifstream stream(path, std::ios::binary);
+    return widen({std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>()});
+}
+bool write_text(const fs::path& path, const std::wstring& value) {
+    std::ofstream stream(path, std::ios::binary | std::ios::trunc);
+    stream << narrow(value);
+    stream.close();
+    return static_cast<bool>(stream);
 }
 fs::path find_root() {
     std::wstring path(32768, L'\0');
@@ -71,7 +93,9 @@ Values run_helper(const fs::path& python, const fs::path& script, const std::wst
     in_read.close();
     out_write.close();
     DWORD count = 0;
-    if (!input.empty()) WriteFile(in_write.value, input.data(), static_cast<DWORD>(input.size()), &count, nullptr);
+    // A long list can exceed the pipe buffer, so one call may be partial.
+    for (std::size_t sent = 0; sent < input.size(); sent += count)
+        if (!WriteFile(in_write.value, input.data() + sent, static_cast<DWORD>(input.size() - sent), &count, nullptr) || !count) break;
     in_write.close();
     std::string output;
     std::array<char, 1024> block{};
@@ -134,6 +158,8 @@ public:
         caption_size_ = std::clamp(static_cast<int>(GetPrivateProfileIntW(L"app", L"caption_size", 1, settings_.c_str())), 0, 2);
         caption_ = GetPrivateProfileIntW(L"app", L"caption", 1, settings_.c_str()) != 0;
         remember_ = GetPrivateProfileIntW(L"app", L"remember_region", 1, settings_.c_str()) != 0;
+        record_ = GetPrivateProfileIntW(L"app", L"record", 1, settings_.c_str()) != 0;
+        load_profiles();
         find_runtime();
         WNDCLASSW type{};
         type.lpfnWndProc = procedure;
@@ -182,18 +208,140 @@ private:
     void save_setting(const wchar_t* name, const std::wstring& value) {
         WritePrivateProfileStringW(L"app", name, value.c_str(), settings_.c_str());
     }
+    // One directory per game: name.txt, region.txt, terms.txt and the line files.
+    fs::path profile_directory(const std::wstring& id) const { return root_ / L"config" / L"local" / L"profiles" / id; }
+    bool store_profile(const std::wstring& id, const std::wstring& name) {
+        std::error_code error;
+        fs::create_directories(profile_directory(id), error);
+        if (error || !write_text(profile_directory(id) / L"name.txt", name)) return false;
+        profiles_[id] = name;
+        return true;
+    }
+    void load_profiles() {
+        std::error_code error;
+        for (const auto& item : fs::directory_iterator(profile_directory(L""), error)) {
+            const auto id = item.path().filename().wstring();
+            const bool valid = id.size() > 1 && id.size() < 8 && id[0] == L'p' &&
+                std::all_of(id.begin() + 1, id.end(), [](wchar_t c) { return c >= L'0' && c <= L'9'; });
+            if (const auto name = valid ? read_text(item.path() / L"name.txt") : L""; !name.empty()) profiles_[id] = name;
+        }
+        if (profiles_.empty() && store_profile(L"p1", L"Genel")) {
+            // Keep the area chosen before games had their own settings.
+            std::array<wchar_t, 64> region{};
+            GetPrivateProfileStringW(L"app", L"region_game", L"", region.data(), static_cast<DWORD>(region.size()), settings_.c_str());
+            if (region[0]) write_text(profile_directory(L"p1") / L"region.txt", region.data());
+        }
+        std::array<wchar_t, 16> chosen{};
+        GetPrivateProfileStringW(L"app", L"profile", L"", chosen.data(), static_cast<DWORD>(chosen.size()), settings_.c_str());
+        if (profiles_.contains(chosen.data())) profile_ = chosen.data();
+        else if (!profiles_.empty()) profile_ = profiles_.begin()->first;
+    }
+    void choose_profile(const std::wstring& id) {
+        profile_ = id;
+        save_setting(L"profile", id);
+        refresh_provider();
+    }
+    // Names and fixed translations belong to the game, so the provider
+    // settings must be read again before the next start.
+    void refresh_provider() {
+        provider_.clear();
+        if (busy_) status_wanted_ = true;
+        else start_job(Job::status);
+    }
+    TextDialog::Look look() const { return {surface, background, text_color, muted, raised, accent, body_, small_, dpi_}; }
+    static std::wstring tidy(std::wstring value) {
+        std::replace_if(value.begin(), value.end(), [](wchar_t c) { return c < 32; }, L' ');
+        const auto first = value.find_first_not_of(L' ');
+        return first == std::wstring::npos ? L"" : value.substr(first, value.find_last_not_of(L' ') - first + 1);
+    }
+    bool confirm(const std::wstring& question) const {
+        return MessageBoxW(window_, question.c_str(), L"Oyun Çeviri Yardımcısı", MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING) == IDYES;
+    }
+    void profile_menu() {
+        const HMENU menu = CreatePopupMenu();
+        std::vector<std::wstring> ids;
+        for (const auto& [id, name] : profiles_) {
+            std::wstring label = name;
+            for (std::size_t at = 0; (at = label.find(L'&', at)) != std::wstring::npos; at += 2) label.insert(at, 1, L'&');
+            AppendMenuW(menu, MF_STRING | (id == profile_ ? MF_CHECKED : 0), menu_first_profile + ids.size(), label.c_str());
+            ids.push_back(id);
+        }
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(menu, MF_STRING, menu_add, L"Yeni oyun ekle…");
+        AppendMenuW(menu, MF_STRING, menu_rename, L"Adını değiştir…");
+        AppendMenuW(menu, MF_STRING, menu_forget, L"Kayıtlı replikleri sil…");
+        AppendMenuW(menu, MF_STRING | (profiles_.size() < 2 ? MF_GRAYED : 0), menu_delete, L"Bu oyunu sil…");
+        RECT place{};
+        GetWindowRect(controls_[id_profile], &place);
+        const auto picked = static_cast<std::size_t>(TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, place.left, place.bottom, 0, window_, nullptr));
+        DestroyMenu(menu);
+        if (picked >= menu_first_profile) { if (ids[picked - menu_first_profile] != profile_) choose_profile(ids[picked - menu_first_profile]); }
+        else if (picked == menu_add) add_profile();
+        else if (picked == menu_rename) {
+            const auto name = TextDialog::ask(window_, look(), L"Oyunun adını değiştir", L"Oyunun adı", profiles_[profile_], false);
+            if (name && !tidy(*name).empty() && !store_profile(profile_, tidy(*name))) say(L"Oyunun adı kaydedilemedi.", true);
+        }
+        else if (picked == menu_forget) {
+            if (confirm(profiles_[profile_] + L" için kayıtlı replikler ve çeviriler silinsin mi?\n\nAynı replikler yeniden çıkarsa DeepL hakkından düşer."))
+                start_job(Job::forget);
+        }
+        else if (picked == menu_delete) delete_profile();
+    }
+    void add_profile() {
+        const auto answer = TextDialog::ask(window_, look(), L"Yeni oyun ekle", L"Oyunun adı", L"", false);
+        if (!answer || tidy(*answer).empty()) return;
+        int number = 1;
+        while (fs::exists(profile_directory(L"p" + std::to_wstring(number)))) ++number;
+        const auto id = L"p" + std::to_wstring(number);
+        if (!store_profile(id, tidy(*answer))) { say(L"Oyun eklenemedi.", true); return; }
+        choose_profile(id);
+        say(tidy(*answer) + L" eklendi. İlk başlatmada altyazı alanını çiz.");
+    }
+    void delete_profile() {
+        if (busy_) { say(L"Hazırlanıyor, birkaç saniye sonra yeniden dene."); return; }
+        const auto name = profiles_[profile_];
+        if (!confirm(name + L" silinsin mi?\n\nAlanı, isim sözlüğü ve kayıtlı replikleri de silinir. Bu işlem geri alınamaz.")) return;
+        std::error_code error;
+        fs::remove_all(profile_directory(profile_), error);
+        if (error) { say(L"Oyun tamamen silinemedi.", true); return; }
+        profiles_.erase(profile_);
+        choose_profile(profiles_.begin()->first);
+        say(name + L" silindi.");
+    }
+    void edit_terms() {
+        const auto before = read_text(profile_directory(profile_) / L"terms.txt");
+        std::wstring shown;
+        for (const wchar_t c : before) { if (c == L'\n') shown += L'\r'; shown += c; }
+        const auto answer = TextDialog::ask(window_, look(), (profiles_[profile_] + L" · İsim sözlüğü").c_str(),
+            L"Her satıra bir isim yaz. Yazdığın isimler çevrilmeden kalır.\nBelirli bir karşılık istersen eşittir kullan:\n\n"
+            L"Dutch\nbounty = ödül", shown, true);
+        if (!answer || *answer == shown) return;
+        if (busy_) { say(L"Sözlük kaydedilemedi. Birkaç saniye sonra yeniden dene.", true); return; }
+        start_job(Job::save_terms, narrow(*answer));
+    }
     void say(std::wstring value, bool problem = false) {
         message_ = std::move(value);
         problem_ = problem;
         InvalidateRect(window_, nullptr, FALSE);
     }
+    std::wstring job_command(Job job) const {
+        switch (job) {
+        case Job::status: return L"status " + profile_;
+        case Job::usage: return L"usage";
+        case Job::save_key: return L"save-key";
+        case Job::save_terms: return L"save-terms " + profile_;
+        case Job::history: return L"history " + profile_;
+        case Job::forget: return L"forget " + profile_;
+        }
+        return {};
+    }
     void start_job(Job job, std::string input = {}) {
-        if (busy_ || python_.empty()) return;
+        if (python_.empty()) return;
+        if (busy_) { say(L"Hazırlanıyor, birkaç saniye sonra yeniden dene."); return; }
         if (worker_.joinable()) worker_.join();
         busy_ = true;
         worker_ = std::thread([window = window_, python = python_, script = root_ / L"tools" / L"app_setup.py", job,
-            input = std::move(input)] {
-            const wchar_t* command = job == Job::status ? L"status" : job == Job::usage ? L"usage" : L"save-key";
+            command = job_command(job), input = std::move(input)] {
             auto result = std::make_unique<HelperResult>(HelperResult{job, run_helper(python, script, command, input)});
             if (PostMessageW(window, helper_done, 0, reinterpret_cast<LPARAM>(result.get()))) (void)result.release();
         });
@@ -207,13 +355,23 @@ private:
         if (result.job == Job::status) {
             provider_ = error == result.values.end() ? result.values : Values{};
             key_ready_ = provider_["key"] == "present";
-            quota_ = key_ready_ ? L"Kontrol ediliyor…" : L"Anahtar gerekli";
-            if (key_ready_) start_job(Job::usage);
-            else say(L"Başlamak için DeepL API anahtarını aşağıya yapıştırıp Kaydet'e bas.", true);
+            if (!key_ready_) quota_ = L"Anahtar gerekli";
+            else if (!quota_known_) quota_ = L"Kontrol ediliyor…";
+            if (key_ready_ && !quota_known_) start_job(Job::usage);
+            else if (!key_ready_) say(L"Başlamak için DeepL API anahtarını aşağıya yapıştırıp Kaydet'e bas.", true);
         } else if (error != result.values.end()) {
             if (result.job == Job::usage) quota_ = L"Doğrulanamadı";
-            say(error_message(error->second), true);
+            say(result.job == Job::save_terms ? L"Sözlük kaydedilemedi." : result.job == Job::history ? L"Replik geçmişi açılamadı." :
+                result.job == Job::forget ? L"Kayıtlı replikler silinemedi." : error_message(error->second), true);
+        } else if (result.job == Job::save_terms) {
+            say(L"Sözlük kaydedildi: " + widen(result.values.at("terms")) + L" kayıt.");
+            refresh_provider();
+        } else if (result.job == Job::history) {
+            ShellExecuteW(window_, L"open", widen(result.values.at("page")).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        } else if (result.job == Job::forget) {
+            say(L"Kayıtlı replikler silindi.");
         } else {
+            quota_known_ = true;
             quota_ = grouped(result.values.at("remaining")) + L" karakter kaldı";
             if (result.job == Job::save_key) {
                 SetWindowTextW(controls_[id_key], L"");
@@ -221,6 +379,7 @@ private:
                 start_job(Job::status);
             }
         }
+        if (status_wanted_ && !busy_) { status_wanted_ = false; start_job(Job::status); }
         InvalidateRect(window_, nullptr, FALSE);
     }
     void save_key() {
@@ -234,7 +393,7 @@ private:
         start_job(Job::save_key, key);
     }
     bool ready_to_start() {
-        if (!engine_ready_) { say(L"Okuma motorunun dosyaları eksik. Kurulumun tamamlanması gerekiyor.", true); return false; }
+        if (!engine_ready_) { say(L"Okuma motorunun dosyaları eksik. Programı yeniden kur.", true); return false; }
         if (provider_.empty() && busy_) { say(L"Hazırlanıyor, birkaç saniye sonra yeniden dene."); return false; }
         if (!key_ready_) { say(L"Önce DeepL API anahtarını kaydet.", true); SetFocus(controls_[id_key]); return false; }
         return true;
@@ -265,6 +424,11 @@ private:
         if (!GetOpenFileNameW(&dialog)) return;
         launch(L"--replay " + quote(path.data()) + L" --replay-vlc " + quote(vlc.wstring()) + L" --replay-seconds 60", L"video");
     }
+    // Digits and commas only: the value becomes a command-line argument.
+    std::wstring saved_region() const {
+        const auto region = read_text(profile_directory(profile_) / L"region.txt");
+        return region.size() < 32 && region.find_first_not_of(L"0123456789,") == std::wstring::npos ? region : L"";
+    }
     void launch(const std::wstring& source, const wchar_t* kind) {
         const auto tools = root_ / L"tools";
         std::wstring arguments = quote(viewer_.wstring()) + L" " + source + L" --live --home --ocr-subtitle-mode" +
@@ -274,13 +438,12 @@ private:
             L" --deepl-python " + quote(widen(provider_["python"])) + L" --deepl-bootstrap " + quote(widen(provider_["bootstrap"])) +
             L" --deepl-config " + quote(widen(provider_["config"])) + L" --deepl-fingerprint " + widen(provider_["fingerprint"]) +
             L" --deepl-context " + widen(provider_["context"]) +
-            L" --caption " + (caption_ ? std::array{L"75", L"100", L"140"}[static_cast<std::size_t>(caption_size_)] : L"0");
+            L" --caption " + (caption_ ? caption_percents[static_cast<std::size_t>(caption_size_)] : L"0");
+        if (record_ && !profile_.empty()) arguments += L" --store " + quote(profile_directory(profile_).wstring());
         kind_ = kind;
         // A saved area only makes sense for the same picture: the game stream.
         if (remember_ && kind_ == L"game") {
-            std::array<wchar_t, 64> region{};
-            GetPrivateProfileStringW(L"app", L"region_game", L"", region.data(), static_cast<DWORD>(region.size()), settings_.c_str());
-            if (region[0]) arguments += L" --region " + std::wstring(region.data());
+            if (const auto region = saved_region(); !region.empty()) arguments += L" --region " + region;
         }
         const auto logs = root_ / L"logs";
         std::error_code ignored;
@@ -309,12 +472,18 @@ private:
         GetExitCodeProcess(child_.value, &code);
         child_.close();
         std::ifstream stream(log_);
-        std::string region;
+        std::string region, caption;
         for (std::string item; std::getline(stream, item);) {
             if (item.rfind("region=", 0) == 0) region = item.substr(7);
+            if (item.rfind("caption=", 0) == 0) caption = item.substr(8);
         }
-        while (!region.empty() && region.back() == '\r') region.pop_back();
-        if (!region.empty() && kind_ == L"game") save_setting(L"region_game", widen(region));
+        for (auto* value : {&region, &caption}) while (!value->empty() && value->back() == '\r') value->pop_back();
+        if (!region.empty() && kind_ == L"game") write_text(profile_directory(profile_) / L"region.txt", widen(region));
+        for (std::size_t i = 0; i < caption_percents.size(); ++i) {
+            if (widen(caption) != caption_percents[i]) continue;
+            caption_size_ = static_cast<int>(i);
+            save_setting(L"caption_size", std::to_wstring(i));
+        }
         if (code) say(L"Çeviri ekranı beklenmedik şekilde kapandı. Ayrıntılar: logs\\app-viewer.local.log", true);
         else say(L"");
         ShowWindow(window_, SW_SHOW);
@@ -343,6 +512,10 @@ private:
         add(id_large, L"BUTTON", L"Büyük", BS_OWNERDRAW);
         add(id_caption, L"BUTTON", L"", BS_OWNERDRAW);
         add(id_region, L"BUTTON", L"", BS_OWNERDRAW);
+        add(id_record, L"BUTTON", L"", BS_OWNERDRAW);
+        add(id_profile, L"BUTTON", L"", BS_OWNERDRAW);
+        add(id_terms, L"BUTTON", L"İsim sözlüğü", BS_OWNERDRAW);
+        add(id_history, L"BUTTON", L"Replik geçmişi", BS_OWNERDRAW);
         SendMessageW(controls_[id_key], EM_SETLIMITTEXT, 256, 0);
         edit_brush_ = CreateSolidBrush(background);
         layout();
@@ -355,10 +528,11 @@ private:
         for (auto* item : {&small_, &body_, &heading_, &title_}) if (*item) DeleteObject(*item);
         small_ = font(13, FW_NORMAL); body_ = font(15, FW_SEMIBOLD); heading_ = font(21, FW_SEMIBOLD); title_ = font(28, FW_BOLD);
         const std::map<int, RECT> places{
-            {id_game, area(32, 112, 422, 236)}, {id_video, area(438, 112, 828, 236)},
-            {id_key, area(222, 412, 690, 434)}, {id_save, area(712, 404, 804, 442)},
-            {id_small, area(212, 458, 302, 494)}, {id_medium, area(310, 458, 400, 494)}, {id_large, area(408, 458, 498, 494)},
-            {id_caption, area(212, 510, 498, 546)}, {id_region, area(510, 510, 804, 546)}};
+            {id_game, area(32, 100, 422, 196)}, {id_video, area(438, 100, 828, 196)},
+            {id_profile, area(212, 298, 480, 334)}, {id_terms, area(492, 298, 642, 334)}, {id_history, area(654, 298, 804, 334)},
+            {id_key, area(222, 398, 690, 420)}, {id_save, area(712, 390, 804, 428)},
+            {id_small, area(212, 442, 302, 478)}, {id_medium, area(310, 442, 400, 478)}, {id_large, area(408, 442, 498, 478)},
+            {id_caption, area(56, 494, 298, 530)}, {id_region, area(309, 494, 551, 530)}, {id_record, area(562, 494, 804, 530)}};
         for (const auto& [id, place] : places)
             MoveWindow(controls_[id], place.left, place.top, place.right - place.left, place.bottom - place.top, FALSE);
         SendMessageW(controls_[id_key], WM_SETFONT, reinterpret_cast<WPARAM>(body_), FALSE);
@@ -387,11 +561,11 @@ private:
     void status_cell(HDC dc, int left, const wchar_t* name, const std::wstring& value, bool good) const {
         const auto brush = CreateSolidBrush(good ? accent : warning);
         const auto old = SelectObject(dc, brush), pen = SelectObject(dc, GetStockObject(NULL_PEN));
-        Ellipse(dc, px(left), px(279), px(left + 11), px(290));
+        Ellipse(dc, px(left), px(239), px(left + 11), px(250));
         SelectObject(dc, old); SelectObject(dc, pen);
         DeleteObject(brush);
-        write(dc, area(left + 20, 264, left + 240, 284), name, small_, muted);
-        write(dc, area(left + 20, 284, left + 240, 308), value, body_, text_color);
+        write(dc, area(left + 20, 224, left + 240, 244), name, small_, muted);
+        write(dc, area(left + 20, 244, left + 240, 268), value, body_, text_color);
     }
     void paint() {
         PAINTSTRUCT paint_data{};
@@ -402,34 +576,40 @@ private:
         const HBITMAP bitmap = CreateCompatibleBitmap(screen, client.right, client.bottom);
         const auto old = SelectObject(dc, bitmap);
         fill(dc, client, background);
-        fill(dc, area(32, 28, 37, 80), accent);
-        write(dc, area(52, 22, 828, 60), L"Oyun Çeviri Yardımcısı", title_, text_color);
-        write(dc, area(52, 60, 828, 84), L"Oyundaki İngilizce altyazıyı anında Türkçeye çevirir.", body_, muted);
-        card(dc, area(32, 252, 828, 320), surface, line, 14);
+        fill(dc, area(32, 24, 37, 76), accent);
+        write(dc, area(52, 18, 828, 56), L"Oyun Çeviri Yardımcısı", title_, text_color);
+        write(dc, area(52, 56, 828, 80), L"Oyundaki İngilizce altyazıyı anında Türkçeye çevirir.", body_, muted);
+        card(dc, area(32, 212, 828, 276), surface, line, 14);
         status_cell(dc, 56, L"Okuma motoru", engine_ready_ ? L"Hazır" : L"Dosyalar eksik", engine_ready_);
         status_cell(dc, 316, L"DeepL çeviri", quota_, key_ready_ && quota_ != L"Doğrulanamadı");
         status_cell(dc, 576, L"Chiaki (PS5)", game_.window ? L"Açık" : L"Bekleniyor", game_.window != nullptr);
-        card(dc, area(32, 336, 828, 566), surface, line, 14);
-        write(dc, area(56, 348, 600, 380), L"Ayarlar", heading_, text_color);
-        write(dc, area(212, 380, 804, 402), key_ready_ ? L"Kayıtlı bir anahtarın var. Değiştirmek istersen yenisini yapıştır."
+        card(dc, area(32, 288, 828, 344), surface, line, 14);
+        write(dc, area(56, 298, 206, 334), L"Oynadığın oyun", body_, text_color);
+        card(dc, area(32, 356, 828, 544), surface, line, 14);
+        write(dc, area(212, 366, 804, 388), key_ready_ ? L"Kayıtlı bir anahtarın var. Değiştirmek istersen yenisini yapıştır."
             : L"deepl.com hesabındaki API anahtarını buraya yapıştır.", small_, muted);
-        write(dc, area(56, 404, 206, 442), L"DeepL anahtarı", body_, text_color);
-        card(dc, area(212, 404, 700, 442), background, line, 9);
-        write(dc, area(56, 458, 206, 494), L"Altyazı boyutu", body_, text_color);
-        write(dc, area(56, 510, 206, 546), L"Oyun sırasında", body_, text_color);
-        write(dc, area(32, 580, 828, 624), message_, body_, problem_ ? warning : muted);
+        write(dc, area(56, 390, 206, 428), L"DeepL anahtarı", body_, text_color);
+        card(dc, area(212, 390, 700, 428), background, line, 9);
+        write(dc, area(56, 442, 206, 478), L"Altyazı boyutu", body_, text_color);
+        write(dc, area(32, 552, 828, 584), message_, body_, problem_ ? warning : muted);
+        write(dc, area(32, 592, 828, 612), L"Oyun sırasında:  Ctrl+Alt+G altyazıyı gizler veya gösterir  ·  Ctrl+Alt+↑ / ↓ boyutu değiştirir  ·  Ctrl+Alt+Y alanı yeniden seçer", small_, muted);
         BitBlt(screen, 0, 0, client.right, client.bottom, dc, 0, 0, SRCCOPY);
         SelectObject(dc, old);
         DeleteObject(bitmap);
         DeleteDC(dc);
         EndPaint(window_, &paint_data);
     }
+    std::wstring profile_label() const {
+        const auto found = profiles_.find(profile_);
+        if (found == profiles_.end()) return L"Oyun ekle";
+        return found->second.size() > 26 ? found->second.substr(0, 25) + L"…" : found->second;
+    }
     void draw_button(const DRAWITEMSTRUCT& item) const {
         const int id = static_cast<int>(item.CtlID);
         const bool pressed = (item.itemState & ODS_SELECTED) != 0, focused = (item.itemState & ODS_FOCUS) != 0;
         const bool big = id == id_game || id == id_video;
         const bool chosen = (id >= id_small && id <= id_large && id - id_small == caption_size_) ||
-            (id == id_caption && caption_) || (id == id_region && remember_);
+            (id == id_caption && caption_) || (id == id_region && remember_) || (id == id_record && record_);
         const bool solid = id == id_game || (id >= id_small && id <= id_large && chosen);
         fill(item.hDC, item.rcItem, big ? background : surface);
         const COLORREF color = solid ? (pressed ? RGB(90, 203, 160) : accent) : pressed ? RGB(53, 70, 93) : raised;
@@ -441,14 +621,16 @@ private:
             const std::wstring detail = id == id_video ? L"Bilgisayarındaki bir oyun videosunu seç" :
                 game_.window ? L"Chiaki açık. Başlatmak için tıkla" : L"Önce Chiaki'yi açıp PS5'ine bağlan";
             RECT box = item.rcItem;
-            box.left += px(24); box.right -= px(16); box.top += px(28); box.bottom = box.top + px(34);
+            box.left += px(24); box.right -= px(16); box.top += px(16); box.bottom = box.top + px(34);
             write(item.hDC, box, label.data(), heading_, ink);
             box.top = box.bottom; box.bottom += px(30);
             write(item.hDC, box, detail, body_, solid ? RGB(32, 66, 54) : muted);
             return;
         }
         const std::wstring value = id == id_caption ? (caption_ ? L"Oyun üstünde altyazı: AÇIK" : L"Oyun üstünde altyazı: KAPALI") :
-            id == id_region ? (remember_ ? L"Son seçilen alanı kullan: AÇIK" : L"Son seçilen alanı kullan: KAPALI") : label.data();
+            id == id_region ? (remember_ ? L"Son seçilen alanı kullan: AÇIK" : L"Son seçilen alanı kullan: KAPALI") :
+            id == id_record ? (record_ ? L"Replikleri kaydet: AÇIK" : L"Replikleri kaydet: KAPALI") :
+            id == id_profile ? profile_label() + L"  ▾" : label.data();
         write(item.hDC, item.rcItem, value, body_, ink, DT_CENTER);
     }
     void command(int id) {
@@ -461,6 +643,11 @@ private:
         }
         else if (id == id_caption) { caption_ = !caption_; save_setting(L"caption", caption_ ? L"1" : L"0"); }
         else if (id == id_region) { remember_ = !remember_; save_setting(L"remember_region", remember_ ? L"1" : L"0"); }
+        else if (id == id_record) { record_ = !record_; save_setting(L"record", record_ ? L"1" : L"0"); }
+        else if (profile_.empty() && (id == id_profile || id == id_terms || id == id_history)) add_profile();
+        else if (id == id_profile) profile_menu();
+        else if (id == id_terms) edit_terms();
+        else if (id == id_history) start_job(Job::history);
         else return;
         for (const auto& [name, control] : controls_) if (name != id_key) InvalidateRect(control, nullptr, FALSE);
     }
@@ -522,8 +709,10 @@ private:
     Values provider_;
     GameWindow game_;
     Handle child_;
-    std::wstring message_, kind_, quota_ = L"Kontrol ediliyor…";
-    bool problem_ = false, busy_ = false, engine_ready_ = false, key_ready_ = false, caption_ = true, remember_ = true;
+    std::map<std::wstring, std::wstring> profiles_;
+    std::wstring profile_, message_, kind_, quota_ = L"Kontrol ediliyor…";
+    bool problem_ = false, busy_ = false, engine_ready_ = false, key_ready_ = false, caption_ = true, remember_ = true,
+        record_ = true, quota_known_ = false, status_wanted_ = false;
     int caption_size_ = 1;
     unsigned ticks_ = 0;
 };

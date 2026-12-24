@@ -4,6 +4,7 @@
 #include "companion/region_pipeline.hpp"
 #include "companion/translation.hpp"
 #include "companion/live_text.hpp"
+#include "companion/line_store.hpp"
 #include "caption_overlay.hpp"
 #ifdef COMPANION_REGIONS_REPLAY
 #include "replay_source.hpp"
@@ -31,6 +32,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <vector>
 #include <array>
 #include <atomic>
@@ -44,6 +46,9 @@ LRESULT CALLBACK text_procedure(HWND, UINT, WPARAM, LPARAM) noexcept;
 std::wstring control_text(HWND control);
 constexpr int primary_action_id = 1001, confirm_action_id = 1002, automatic_toggle_id = 1003;
 constexpr int smaller_text_id = 1004, larger_text_id = 1005, home_id = 1006;
+// System-wide shortcuts while a live game session is open: Ctrl+Alt+key.
+enum LiveHotkey { hotkey_caption = 1, hotkey_smaller, hotkey_larger, hotkey_reselect };
+constexpr std::array caption_sizes{75, 100, 140};
 constexpr int min_text_points = 12, max_text_points = 32, text_point_step = 2;
 // Region 0 is the single-selection English review area.
 constexpr int source_text_id_base = 9001;
@@ -222,6 +227,11 @@ struct App {
     std::unique_ptr<LiveTextGate> live_gate;
     std::unique_ptr<CaptionOverlay> caption;
     HWND caption_target=nullptr;
+    bool caption_hidden=false;
+    // Local record of read and shown lines; one open entry until its outcome.
+    std::unique_ptr<LineHistory> history;
+    struct LiveLine { std::string source; std::chrono::steady_clock::time_point first_seen; };
+    std::optional<LiveLine> live_line;
     std::chrono::steady_clock::time_point live_submitted_at{};
     std::chrono::milliseconds subtitle_interval{250};
     HWND turkish_text=nullptr, confirm_action=nullptr, automatic_toggle=nullptr;
@@ -385,6 +395,7 @@ struct App {
         // Trusted clear of the displayed Turkish (cancel bounded pending work,
         // never redisplay the retained result); confirmed history survives the
         // scene and is only reset by reselection/session configure.
+        finish_live_line();
         if (translation) translation->clear_region();
         if (live_gate) live_gate->reset();
         if (caption) caption->hide();
@@ -587,6 +598,7 @@ struct App {
             // results are invalidated so no old-scene context or completion
             // survives into the new scene. The display is empty, so nothing
             // stays bound to a source either.
+            finish_live_line();
             translation->advance_scene();
             if (live_gate) live_gate->reset();
             translation_bound_ocr_text.clear();
@@ -1003,6 +1015,7 @@ struct App {
         const auto now=translation_now();
         const auto action=live_gate->observe(text,now);
         if (action==LiveTextAction::none) return;
+        if (action==LiveTextAction::clear || action==LiveTextAction::submit) finish_live_line();
         if (action==LiveTextAction::clear) {
             translation->clear_region();
             translation_bound_ocr_text.clear();
@@ -1027,14 +1040,54 @@ struct App {
         observation.acquired_at=result.acquired_at;
         if (submit_translation(observation)) {
             live_submitted_at=now;
+            if (history && action==LiveTextAction::submit) live_line=LiveLine{text,live_gate->first_seen()};
             translation_bound_ocr_text=std::move(text);
         }
         sync_translation_text();
     }
+    void write_history(LineOutcome outcome,const std::string& turkish) {
+        const auto delay=std::chrono::duration_cast<std::chrono::milliseconds>(translation_now()-live_line->first_seen);
+        if (!history->add(std::chrono::system_clock::now(),delay,outcome,live_line->source,turkish)) {
+            std::cout << "history_write_failed" << std::endl;
+            history.reset();
+        }
+        live_line.reset();
+    }
+    // The open line leaves the screen without a shown translation. Call before
+    // clearing or replacing the translation state.
+    void finish_live_line() {
+        if (!live_line || !translation) return;
+        const auto state=translation->region_state();
+        const bool late=state.phase!=TranslationPhase::terminal || !state.status ||
+            state.status==TranslationStatus::success || state.status==TranslationStatus::expired ||
+            state.status==TranslationStatus::cancelled;
+        write_history(late ? LineOutcome::missed : LineOutcome::failed,{});
+    }
     void sync_caption(const std::wstring& text) {
         if (!caption || config.regions.empty()) return;
         const auto& region=config.regions.front();
-        caption->update(caption_target,window,text,region.x,region.y,region.width,region.height);
+        caption->update(caption_target,window,caption_hidden ? std::wstring{} : text,
+            region.x,region.y,region.width,region.height);
+    }
+    void hotkey(int id) {
+        if (closing || fatal_error || !caption) return;
+        if (id==hotkey_caption) caption_hidden=!caption_hidden;
+        else if (id==hotkey_smaller || id==hotkey_larger) {
+            const auto current=std::find_if(caption_sizes.begin(),caption_sizes.end(),
+                [&](int size) { return size>=caption->percent(); });
+            const auto index=std::clamp<std::ptrdiff_t>(current-caption_sizes.begin()+(id==hotkey_larger ? 1 : -1),
+                0,static_cast<std::ptrdiff_t>(caption_sizes.size())-1);
+            caption->set_percent(caption_sizes[static_cast<std::size_t>(index)]);
+            caption_hidden=false;
+            // The home screen keeps the last size for the next session.
+            std::cout << "caption=" << caption->percent() << std::endl;
+        }
+        else if (id==hotkey_reselect) {
+            if (IsIconic(window)) ShowWindow(window,SW_RESTORE);
+            SetForegroundWindow(window);
+            if (mode==Mode::running) edit(true);
+        }
+        sync_translation_text();
     }
     void consider_automatic_translation(const OcrResult& result) {
         if(!translation || !translation_automatic || result.status!=OcrStatus::success) return;
@@ -1103,6 +1156,8 @@ struct App {
             auto state=translation->region_state();
             if(state.phase==TranslationPhase::terminal && state.status==TranslationStatus::success) {
                 value=wide_text(state.text_utf8);
+                if (live_line && !value.empty() && !state.work_pending && live_line->source==translation_bound_ocr_text)
+                    write_history(state.from_cache ? LineOutcome::memory : LineOutcome::deepl,state.text_utf8);
                 if (viewer_timing && !value.empty()) displayed_state=std::move(state);
             }
         }
@@ -1499,6 +1554,9 @@ LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM w, LPARAM l) noexce
                 return 0;
             case WM_CLOSE:
                 app->begin_close();
+                return 0;
+            case WM_HOTKEY:
+                app->hotkey(static_cast<int>(w));
                 return 0;
             case WM_KEYDOWN:
                 if (w==VK_TAB && app->primary_enabled()) SetFocus(app->primary_action);
@@ -2868,6 +2926,7 @@ int main(int argc,char** argv) {
         std::optional<unsigned> replay_start,replay_seconds;
         std::optional<NormalizedRegion> replay_check_region,start_region;
         std::string deepl_fingerprint;
+        std::filesystem::path store;
         bool deepl_simulated=false,deepl_context_on=true,deepl_context_selected=false;
         bool measure_translation=false,live=false,from_home=false;
         int caption_percent=100;
@@ -2893,6 +2952,7 @@ int main(int argc,char** argv) {
                     "Display-only: --deepl-context <on|off> (launch-bound; the worker fingerprint binds one mode per launch).\n"
                     "Start immediately in a known area: --region <x,y,width,height> (as if the source were 1920x1080).\n"
                     "Live: --live (requires --ocr-subtitle-mode, local OCR and translation; automatic Turkish caption over the game).\n"
+                    "Keep lines and translations locally: --store <absolute-directory> (requires --live).\n"
                     "Live caption size: --caption <0|50..200> percent; 0 hides it. --home adds a return button.\n"
                     "Optional --measure-translation emits text-free viewer stage timings on orderly close.\n"
                     "Requires an OCR-enabled build and an explicitly verified engine/model. No engine discovery.\n"
@@ -2942,6 +3002,12 @@ int main(int argc,char** argv) {
             else if(f=="--measure-translation"&&!measure_translation) measure_translation=true;
             else if(f=="--live"&&!live) live=true;
             else if(f=="--home"&&!from_home) from_home=true;
+            else if(f=="--store" && store.empty()) {
+                if(++i>=argc) throw std::invalid_argument("Missing store directory");
+                store=wide_values[i];
+                if(!store.is_absolute() || !std::filesystem::is_directory(store))
+                    throw std::invalid_argument("The store must be an existing absolute directory");
+            }
             else if(f=="--caption") {
                 if(++i>=argc) throw std::invalid_argument("Missing caption size");
                 const std::string_view value=argv[i];
@@ -3101,6 +3167,7 @@ int main(int argc,char** argv) {
             throw std::invalid_argument("A start region requires an interactive source");
         if (live && (!subtitle_mode || !local_requested || (!deepl_requested && !deepl_simulated)))
             throw std::invalid_argument("Live mode requires subtitle mode, local OCR and translation");
+        if (!store.empty() && !live) throw std::invalid_argument("A store requires live mode");
         // Sharp text on scaled displays without changing the fixed layout units.
         if (!self && !engine_test) SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_UNAWARE_GDISCALED);
         Runtime runtime;App app;app.from_home=from_home;app.single_selection=!(self||engine_test); if(app.single_selection) { app.mode=Mode::regions; app.config.content={0,0,1,1}; } app.demo=demo||self||engine_test; app.subtitle_mode=subtitle_mode; app.preparation_profile=preparation_profile;
@@ -3145,6 +3212,7 @@ int main(int argc,char** argv) {
                 deepl_scheduler_options.automatic_min_source_bytes=2;
                 app.live_gate=std::make_unique<LiveTextGate>();
                 app.translation_automatic=true;
+                if (!store.empty()) app.history=std::make_unique<LineHistory>(store / "history.tsv");
                 app.subtitle_interval=std::chrono::milliseconds(120);
             }
             deepl_scheduler_options.provider_identity=deepl_requested?deepl_fingerprint:std::string("simulated-translation-v1");
@@ -3160,9 +3228,10 @@ int main(int argc,char** argv) {
                 deepl_options.bootstrap=deepl_bootstrap;
                 deepl_options.configuration=deepl_config;
                 deepl_options.provider_fingerprint=deepl_fingerprint;
-                app.translation=std::make_unique<TranslationScheduler>([deepl_options,live]() -> std::unique_ptr<TranslationProvider> {
+                app.translation=std::make_unique<TranslationScheduler>([deepl_options,live,store]() -> std::unique_ptr<TranslationProvider> {
                     auto provider=std::make_unique<companion::windows::DeeplWorkerProvider>(deepl_options);
-                    if (live) return std::make_unique<LiveTranslationProvider>(std::move(provider));
+                    if (live) return std::make_unique<LiveTranslationProvider>(std::move(provider),256,
+                        store.empty() ? nullptr : std::make_unique<TranslationMemory>(store / "memory.tsv"));
                     return provider;
                 },deepl_scheduler_options);
                 // Identity metadata only; no key ever crosses this line.
@@ -3186,13 +3255,19 @@ int main(int argc,char** argv) {
             std::cout << "source=saved_video timestamps=host_decoder_callback audio=off\n";
         }
 #endif
-        if(!app.demo && !app.replay_mode){const auto target=verify_target(pid,hwnd);runtime.result=RoInitialize(RO_INIT_MULTITHREADED);if(FAILED(runtime.result))throw std::runtime_error("WinRT initialization failed");app.source=std::make_unique<companion::windows::WindowCaptureSource>(reinterpret_cast<std::uintptr_t>(target),companion::windows::CaptureBounds{},pid);app.source->start();if(live && caption_percent){app.caption_target=target;app.caption=std::make_unique<CaptionOverlay>(caption_percent);}}
+        if(!app.demo && !app.replay_mode){const auto target=verify_target(pid,hwnd);runtime.result=RoInitialize(RO_INIT_MULTITHREADED);if(FAILED(runtime.result))throw std::runtime_error("WinRT initialization failed");app.source=std::make_unique<companion::windows::WindowCaptureSource>(reinterpret_cast<std::uintptr_t>(target),companion::windows::CaptureBounds{},pid);app.source->start();if(live){app.caption_target=target;app.caption_hidden=!caption_percent;app.caption=std::make_unique<CaptionOverlay>(caption_percent?caption_percent:100);}}
         WNDCLASSW wc{};wc.lpfnWndProc=procedure;wc.hInstance=GetModuleHandleW(nullptr);wc.lpszClassName=L"CompanionRegionsDebugM3";wc.hCursor=LoadCursorW(nullptr,MAKEINTRESOURCEW(32515));if(!RegisterClassW(&wc))throw std::runtime_error("Window class registration failed");
         if(!CreateWindowW(wc.lpszClassName,L"Oyun \u00c7eviri Yard\u0131mc\u0131s\u0131",WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,CW_USEDEFAULT,CW_USEDEFAULT,1080,850,nullptr,nullptr,wc.hInstance,&app))throw std::runtime_error("Window creation failed");
         ShowWindow(app.window,SW_SHOW);UpdateWindow(app.window);
         if(self){single_selection_test(app);self_test(app);three_region_ocr_test(app);subtitle_ui_test(app);
             translation_ui_test(app,measure_translation);recreate_window(app);ocr_self_test(app);return 0;}
         if(engine_test){engine_demo_test(app);return 0;}
+        if(app.caption) {
+            constexpr UINT keys=MOD_CONTROL|MOD_ALT;
+            for(const auto& [id,modifiers,key] : {std::tuple{hotkey_caption,keys|MOD_NOREPEAT,UINT{'G'}},
+                {hotkey_smaller,keys,UINT{VK_DOWN}},{hotkey_larger,keys,UINT{VK_UP}},{hotkey_reselect,keys|MOD_NOREPEAT,UINT{'Y'}}})
+                if(!RegisterHotKey(app.window,id,modifiers,key)) std::cout<<"hotkey_unavailable="<<id<<std::endl;
+        }
         if(!SetTimer(app.window,1,demo?100:30,nullptr))throw std::runtime_error("Timer creation failed");
         MSG msg{};
         int status;
