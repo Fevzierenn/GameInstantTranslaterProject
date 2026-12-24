@@ -107,6 +107,19 @@ class OcrOnlyValidationTests(unittest.TestCase):
 @unittest.skipIf(not (VIEWER.is_file() and TESSERACT.is_file() and TESSDATA.is_file()),
                  'the pinned release viewer or Tesseract runtime is not built/unpacked')
 class SimulatedValidationTests(unittest.TestCase):
+    def test_live_selects_the_fast_worker_and_translation(self):
+        result = run_launcher('-Live', '-TranslationEngine', 'simulated', '-PrintArguments')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        plan = json.loads(result.stdout)
+        self.assertEqual(plan['ocr_engine'], 'fast')
+        arguments = engine_arguments(plan)
+        self.assertIn('--live', arguments)
+        self.assertIn(quoted(REPO / 'tools' / 'ocr_fast_worker.py'), arguments)
+
+    def test_live_requires_translation(self):
+        result = run_launcher('-Live', '-TranslationEngine', 'none', '-ValidateOnly')
+        self.assertNotEqual(result.returncode, 0)
+
     def test_simulated_validate_only_reports_synthetic_provider(self):
         result = run_launcher('-ValidateOnly', '-TranslationEngine', 'simulated')
         self.assertEqual(result.returncode, 0, result.stderr)

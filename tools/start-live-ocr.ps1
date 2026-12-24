@@ -4,6 +4,11 @@
 #     [-OcrEngine tesseract|local] [-LocalProfile baseline|sensitive] [-LocalConfig <path>]
 #     [-TranslationEngine none|simulated|deepl] [-DeeplConfig <absolute private config>]
 #     [-MeasureTranslation] [-ValidateOnly] [-PrintArguments]
+# Live mode: powershell -NoProfile -File tools/start-live-ocr.ps1 -Live
+#     [-Region x,y,width,height] [-ReplayVideo <video> [-ReplayStart <seconds>]]
+# -Region starts reading at once; the viewer log prints region= for reuse.
+# -Live selects the fast OCR worker, DeepL and automatic captions over the
+# game. -ReplayVideo tries the same pipeline on a saved video without a PS5.
 # -ValidateOnly checks prerequisites offline; no window, capture or API call.
 # -PrintArguments validates and prints the exact regions_debug engine argument
 # plan as JSON; it never reaches target detection or launch.
@@ -14,7 +19,11 @@
 param(
     [ValidateRange(1, 2147483647)][int]$TargetProcessId,
     [UInt64]$TargetWindowHandle = 0,
-    [ValidateSet("tesseract", "local")][string]$OcrEngine = "tesseract",
+    [switch]$Live,
+    [ValidatePattern('^\d{1,4},\d{1,4},\d{1,4},\d{1,4}$')][string]$Region,
+    [string]$ReplayVideo,
+    [ValidateRange(0, 86400)][int]$ReplayStart = 0,
+    [ValidateSet("tesseract", "local", "fast")][string]$OcrEngine = "tesseract",
     [ValidateSet("baseline", "sensitive")][string]$LocalProfile = "baseline",
     [string]$LocalConfig,
     [ValidateSet("none", "simulated", "deepl")][string]$TranslationEngine = "none",
@@ -25,6 +34,11 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if ($Live) {
+    if (-not $PSBoundParameters.ContainsKey('OcrEngine')) { $OcrEngine = 'fast' }
+    if (-not $PSBoundParameters.ContainsKey('TranslationEngine')) { $TranslationEngine = 'deepl' }
+    if ($OcrEngine -eq 'tesseract' -or $TranslationEngine -eq 'none') { throw 'Live requires OcrEngine fast or local and a translation engine.' }
+}
 if ($LocalProfile -ne 'baseline' -and $OcrEngine -ne 'local') {
     throw 'LocalProfile requires OcrEngine local; no engine was substituted.'
 }
@@ -41,7 +55,22 @@ $projectRoot = Split-Path -Parent $PSScriptRoot
 $viewer = Join-Path $projectRoot 'build\release\regions_debug.exe'
 $engineArguments = @('--ocr-subtitle-mode')
 $requiredFiles = @($viewer)
-if ($OcrEngine -eq 'local') {
+if ($OcrEngine -eq 'fast') {
+    $configuration = Join-Path $projectRoot 'config\ocr-fast.json'
+    $bootstrap = Join-Path $projectRoot 'tools\ocr_fast_worker.py'
+    $candidate = Get-Content -LiteralPath $configuration -Raw | ConvertFrom-Json
+    $supply = Join-Path $projectRoot $candidate.supply
+    # The OCR packages were built for the interpreter named by their own venv.
+    $venvConfig = Join-Path $supply 'venv\pyvenv.cfg'
+    if (-not (Test-Path -LiteralPath $venvConfig -PathType Leaf)) { throw "OCR runtime is missing: $supply" }
+    $pythonHome = (Get-Content -LiteralPath $venvConfig | Where-Object { $_ -match '^home\s*=' }) -replace '^home\s*=\s*', ''
+    $python = Join-Path $pythonHome.Trim() 'python.exe'
+    $requiredFiles += @($python, $bootstrap, $configuration,
+        (Join-Path $supply ('models\' + $candidate.models.detector.file)),
+        (Join-Path $supply ('models\' + $candidate.models.recognizer.file)))
+    $engineArguments += @('--ocr-local-python', ('"' + $python + '"'), '--ocr-local-bootstrap',
+        ('"' + $bootstrap + '"'), '--ocr-local-config', ('"' + $configuration + '"'))
+} elseif ($OcrEngine -eq 'local') {
     if (-not $LocalConfig) {
         $profileFile = if ($LocalProfile -eq 'sensitive') { 'stream-config-sensitive.json' } else { 'stream-config.json' }
         $LocalConfig = Join-Path $projectRoot (Join-Path 'build\ocr-local-20261118' $profileFile)
@@ -165,6 +194,7 @@ if ($TranslationEngine -eq 'simulated') {
         '--deepl-fingerprint', $deeplFingerprint, '--deepl-context', $deeplContext)
 }
 if ($MeasureTranslation) { $engineArguments += '--measure-translation' }
+if ($Live) { $engineArguments += '--live' }
 foreach ($required in $requiredFiles) {
     if (-not (Test-Path -LiteralPath $required -PathType Leaf)) {
         throw 'Existing viewer or OCR dependency is missing; nothing was installed or launched.'
@@ -201,7 +231,11 @@ if ($PrintArguments) {
 
 # The user must already have the intended game open in Chiaki. This launcher
 # never opens Chiaki, connects an account or sends input to the game.
-if ($TargetProcessId) {
+if ($ReplayVideo) {
+    $video = (Resolve-Path -LiteralPath $ReplayVideo).Path
+    $vlc = Join-Path $env:ProgramFiles 'VideoLAN\VLC\libvlc.dll'
+    if (-not (Test-Path -LiteralPath $vlc -PathType Leaf)) { throw 'ReplayVideo requires an installed 64-bit VLC.' }
+} elseif ($TargetProcessId) {
     $target = Get-Process -Id $TargetProcessId -ErrorAction Stop
     if ($target.ProcessName -ne 'chiaki') { throw 'Target must be the existing chiaki process.' }
 } else {
@@ -215,11 +249,14 @@ if ($TargetProcessId) {
 if (@(Get-Process -Name regions_debug -ErrorAction SilentlyContinue).Count -gt 0) {
     throw 'A region viewer is already running; use that window instead of launching a duplicate.'
 }
-$launchArguments = @('--pid', [string]$target.Id)
-if ($TargetWindowHandle) { $launchArguments += @('--hwnd', [string]$TargetWindowHandle) }
+$launchArguments = if ($ReplayVideo) {
+    @('--replay', ('"' + $video + '"'), '--replay-vlc', ('"' + $vlc + '"'), '--replay-start', [string]$ReplayStart, '--replay-seconds', '60')
+} else { @('--pid', [string]$target.Id) }
+if ($TargetWindowHandle -and -not $ReplayVideo) { $launchArguments += @('--hwnd', [string]$TargetWindowHandle) }
 # Baseline preserves the entire selection. Subtitle mode changes scheduling
 # only; no experimental glyph mask, category filtering or central crop is used.
 $launchArguments += $engineArguments
+if ($Region) { $launchArguments += @('--region', $Region) }
 if ($LocalProfile -eq 'sensitive') { Write-Output 'Deneysel hassas OCR profili kullaniliyor; kucuk yazilarin tam okunmasi henuz dogrulanmadi.' }
 if ($TranslationEngine -eq 'simulated') {
     Write-Output 'translation_provider=simulated synthetic_replies_only quality=unverified'
@@ -241,6 +278,8 @@ if ($TranslationEngine -eq 'none') {
     Write-Output 'This viewer shows original English OCR only; no translation engine was requested. Escape closes the viewer.'
 } elseif ($TranslationEngine -eq 'simulated') {
     Write-Output 'This viewer also shows scripted fake Turkish replies; simulated is a UI fixture, never real quality. Escape closes the viewer.'
+} elseif ($Live) {
+    Write-Output 'Altyazi alanini secip okumayi baslat; Turkce ceviri otomatik gelir. Escape kapatir.'
 } else {
     Write-Output 'Turkish translation is enabled through the private DeepL config; review the English, then submit it or enable the automatic opt-in. Escape closes the viewer.'
 }

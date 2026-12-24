@@ -3,6 +3,8 @@
 #endif
 #include "companion/region_pipeline.hpp"
 #include "companion/translation.hpp"
+#include "companion/live_text.hpp"
+#include "caption_overlay.hpp"
 #ifdef COMPANION_REGIONS_REPLAY
 #include "replay_source.hpp"
 #endif
@@ -216,6 +218,12 @@ struct App {
     // after every admission and every completion, including cache refreshes.
     std::unique_ptr<TranslationScheduler> translation;
     std::unique_ptr<ViewerTiming> viewer_timing;
+    // Live mode: frequent reads, hands-free translation and a game caption.
+    std::unique_ptr<LiveTextGate> live_gate;
+    std::unique_ptr<CaptionOverlay> caption;
+    HWND caption_target=nullptr;
+    std::chrono::steady_clock::time_point live_submitted_at{};
+    std::chrono::milliseconds subtitle_interval{250};
     HWND turkish_text=nullptr, confirm_action=nullptr, automatic_toggle=nullptr;
     HWND smaller_text=nullptr, larger_text=nullptr;
     HFONT ui_label=nullptr, ui_heading=nullptr, ui_title=nullptr;
@@ -377,6 +385,8 @@ struct App {
         // never redisplay the retained result); confirmed history survives the
         // scene and is only reset by reselection/session configure.
         if (translation) translation->clear_region();
+        if (live_gate) live_gate->reset();
+        if (caption) caption->hide();
         if (subtitle_presentation) subtitle_presentation->reset();
         subtitle_sampled=false; subtitle_sequence=0; subtitle_seen_sequence=0; subtitle_sample_time={};
         publishing_source_text=true;
@@ -489,7 +499,7 @@ struct App {
         const auto& m=frame.metadata();
         if(!ocr || !subtitle_mode || config.regions.empty() || m.sequence_id<=subtitle_seen_sequence) return;
         subtitle_seen_sequence=m.sequence_id;
-        if(subtitle_sampled && m.acquired_at-subtitle_sample_time<std::chrono::milliseconds(250)) return;
+        if(subtitle_sampled && m.acquired_at-subtitle_sample_time<subtitle_interval) return;
         std::vector<RegionUpdate> batch;
         const auto bounds=calibrated_bounds(frame);
         for(std::size_t i=0;i<bounds.size();++i)
@@ -514,6 +524,7 @@ struct App {
             // (re)selection resets confirmed history, retained results, pending
             // work and the display; nothing crosses a selection boundary.
             translation->configure(config.session_id,pipeline.generation());
+            if (live_gate) live_gate->reset();
             translation_review_dirty=false;
             translation_revision_started=false; translation_last_confirmed.clear();
             translation_bound_ocr_text.clear();
@@ -576,6 +587,7 @@ struct App {
             // survives into the new scene. The display is empty, so nothing
             // stays bound to a source either.
             translation->advance_scene();
+            if (live_gate) live_gate->reset();
             translation_bound_ocr_text.clear();
             sync_translation_text();
             message=L"Sahne s\u0131n\u0131r\u0131 i\u015flendi: onayl\u0131 ge\u00e7mi\u015f ve bekleyen \u00e7eviri temizlendi";
@@ -589,6 +601,11 @@ struct App {
             }
             else if(mode==Mode::regions) {
                 const auto& m=displayed()->metadata(); config.session_id=m.session_id; config.frame_width=m.width; config.frame_height=m.height;
+                if (single_selection && !config.regions.empty()) {
+                    const auto& r=config.regions.front();
+                    std::cout << "region=" << std::lround(r.x*1920) << ',' << std::lround(r.y*1080) << ','
+                        << std::lround(r.width*1920) << ',' << std::lround(r.height*1080) << std::endl;
+                }
                 pipeline.configure(config); run_events=0; frozen.reset(); mode=Mode::running;
                 configure_ocr();
 #ifdef COMPANION_REGIONS_REPLAY
@@ -974,6 +991,47 @@ struct App {
     // translation never survives a newer source. Automatic text never enters
     // the confirmed history; the scheduler enforces that structurally. An
     // admitted submission binds the display to its normalized source text.
+    void consider_live_translation(const OcrResult& result) {
+        if (!translation || result.status!=OcrStatus::success) return;
+        std::string text=result.text_utf8;
+        if (!normalize_source_text(text) || text.size()>translation_max_source_bytes) return;
+        if (!has_translatable_letters(text)) text.clear();
+        const auto now=translation_now();
+        const auto action=live_gate->observe(text,now);
+        if (action==LiveTextAction::none) return;
+        if (action==LiveTextAction::clear) {
+            translation->clear_region();
+            translation_bound_ocr_text.clear();
+            sync_translation_text();
+            return;
+        }
+        if (action==LiveTextAction::refresh) {
+            // Never supersede a running request with the same text. Failures
+            // retry slowly; account problems wait for a changed source.
+            const auto state=translation->region_state();
+            if (state.work_pending) return;
+            const bool shown=state.status==TranslationStatus::success || state.status==TranslationStatus::expired;
+            const bool account=state.status==TranslationStatus::quota_exhausted ||
+                state.status==TranslationStatus::auth_failed || state.status==TranslationStatus::credential_missing ||
+                state.status==TranslationStatus::credential_invalid || state.status==TranslationStatus::endpoint_key_mismatch;
+            if (!shown && (account || now-live_submitted_at<std::chrono::seconds(3))) return;
+        }
+        TranslationObservation observation;
+        observation.identity=translation_identity(result.identity,0);
+        observation.source_text=text;
+        observation.admission=TranslationAdmission::automatic_opt_in;
+        observation.acquired_at=result.acquired_at;
+        if (submit_translation(observation)) {
+            live_submitted_at=now;
+            translation_bound_ocr_text=std::move(text);
+        }
+        sync_translation_text();
+    }
+    void sync_caption(const std::wstring& text) {
+        if (!caption || config.regions.empty()) return;
+        const auto& region=config.regions.front();
+        caption->update(caption_target,window,text,region.x,region.y,region.width,region.height);
+    }
     void consider_automatic_translation(const OcrResult& result) {
         if(!translation || !translation_automatic || result.status!=OcrStatus::success) return;
         const auto now=translation_now();
@@ -1020,6 +1078,7 @@ struct App {
     // while an observation IDENTICAL to the bound source does nothing at all.
     void consider_translation_observation(const OcrResult& result) {
         if(!translation) return;
+        if(translation_automatic && live_gate) { consider_live_translation(result); return; }
         if(translation_automatic) { consider_automatic_translation(result); return; }
         if(result.status!=OcrStatus::success) return;
         std::string source=result.text_utf8;
@@ -1043,6 +1102,7 @@ struct App {
                 if (viewer_timing && !value.empty()) displayed_state=std::move(state);
             }
         }
+        sync_caption(value);
         const int length=GetWindowTextLengthW(turkish_text);
         std::wstring current(static_cast<std::size_t>(length)+1,L'\0');
         GetWindowTextW(turkish_text,current.data(),length+1); current.resize(static_cast<std::size_t>(length));
@@ -2797,10 +2857,10 @@ int main(int argc,char** argv) {
         std::filesystem::path deepl_python,deepl_bootstrap,deepl_config;
         std::filesystem::path replay_media,replay_library;
         std::optional<unsigned> replay_start,replay_seconds;
-        std::optional<NormalizedRegion> replay_check_region;
+        std::optional<NormalizedRegion> replay_check_region,start_region;
         std::string deepl_fingerprint;
         bool deepl_simulated=false,deepl_context_on=true,deepl_context_selected=false;
-        bool measure_translation=false;
+        bool measure_translation=false,live=false;
         bool demo=false,self=false,engine_test=false,run=false,subtitle_mode=false,subtitle_prepare=false;DWORD pid=0;std::uintptr_t hwnd=0;
         auto preparation_profile=OcrPreparationProfile::baseline;
         for(int i=1;i<argc;++i) {
@@ -2821,6 +2881,8 @@ int main(int argc,char** argv) {
                     "DeepL bridge: --deepl-python <absolute-python> --deepl-bootstrap <absolute-tools/deepl_translation_worker.py> "
                     "--deepl-config <absolute-private-config> --deepl-fingerprint <64-lowercase-hex> (all four required; translation-enabled build).\n"
                     "Display-only: --deepl-context <on|off> (launch-bound; the worker fingerprint binds one mode per launch).\n"
+                    "Start immediately in a known area: --region <x,y,width,height> (as if the source were 1920x1080).\n"
+                    "Live: --live (requires --ocr-subtitle-mode, local OCR and translation; automatic Turkish caption over the game).\n"
                     "Optional --measure-translation emits text-free viewer stage timings on orderly close.\n"
                     "Requires an OCR-enabled build and an explicitly verified engine/model. No engine discovery.\n"
                     "Draw one region directly, then start; R/C: reselect; S: scene boundary; Esc: close. No saved images/settings.\n";
@@ -2844,8 +2906,9 @@ int main(int argc,char** argv) {
                     throw std::invalid_argument("Invalid video replay interval");
                 option=number;
             }
-            else if (f=="--replay-check") {
-                if (++i>=argc || replay_check_region) throw std::invalid_argument("Missing or repeated replay check region");
+            else if (f=="--replay-check" || f=="--region") {
+                auto& chosen=f=="--region" ? start_region : replay_check_region;
+                if (++i>=argc || chosen) throw std::invalid_argument("Missing or repeated replay check region");
                 std::array<unsigned,4> values{};
                 std::string_view rest=argv[i];
                 for (std::size_t index=0; index<values.size(); ++index) {
@@ -2860,12 +2923,13 @@ int main(int argc,char** argv) {
                 const auto [x,y,width,height]=values;
                 if (x>=1920 || y>=1080 || !width || !height || width>1920-x || height>1080-y)
                     throw std::invalid_argument("Replay check region falls outside the frame");
-                replay_check_region=NormalizedRegion{x/1920.0,y/1080.0,width/1920.0,height/1080.0};
+                chosen=NormalizedRegion{x/1920.0,y/1080.0,width/1920.0,height/1080.0};
             }
             else if(f=="--self-test"&&!self) self=true;
             else if(f=="--demo-ocr-test"&&!engine_test) engine_test=true;
             else if(f=="--run"&&!run) run=true;
             else if(f=="--measure-translation"&&!measure_translation) measure_translation=true;
+            else if(f=="--live"&&!live) live=true;
             else if(f=="--ocr-subtitle-prepare"&&!subtitle_prepare) {
 #ifndef COMPANION_REGIONS_OCR
                 throw std::invalid_argument("OCR is disabled in this build");
@@ -3014,6 +3078,10 @@ int main(int argc,char** argv) {
         if (measure_translation && !self && (engine_test || (!deepl_requested && !deepl_simulated) ||
             (ocr_executable.empty() && !local_requested)))
             throw std::invalid_argument("Viewer timing requires both OCR and translation, or --self-test --run");
+        if (start_region && (replay_check_region || self || engine_test))
+            throw std::invalid_argument("A start region requires an interactive source");
+        if (live && (!subtitle_mode || !local_requested || (!deepl_requested && !deepl_simulated)))
+            throw std::invalid_argument("Live mode requires subtitle mode, local OCR and translation");
         Runtime runtime;App app;app.single_selection=!(self||engine_test); if(app.single_selection) { app.mode=Mode::regions; app.config.content={0,0,1,1}; } app.demo=demo||self||engine_test; app.subtitle_mode=subtitle_mode; app.preparation_profile=preparation_profile;
         if (measure_translation && !self) app.viewer_timing=std::make_unique<ViewerTiming>(app.translation_now());
 #ifdef COMPANION_REGIONS_OCR
@@ -3052,6 +3120,12 @@ int main(int argc,char** argv) {
             // The scheduler-side policy stays permissive; the app's explicit
             // Turkish opt-in control gates every automatic submission.
             deepl_scheduler_options.automatic_admission_enabled=true;
+            if (live) {
+                deepl_scheduler_options.automatic_min_source_bytes=2;
+                app.live_gate=std::make_unique<LiveTextGate>();
+                app.translation_automatic=true;
+                app.subtitle_interval=std::chrono::milliseconds(120);
+            }
             deepl_scheduler_options.provider_identity=deepl_requested?deepl_fingerprint:std::string("simulated-translation-v1");
             app.translation_context_on=deepl_context_on;
             app.translation_now=deepl_scheduler_options.now;
@@ -3065,8 +3139,10 @@ int main(int argc,char** argv) {
                 deepl_options.bootstrap=deepl_bootstrap;
                 deepl_options.configuration=deepl_config;
                 deepl_options.provider_fingerprint=deepl_fingerprint;
-                app.translation=std::make_unique<TranslationScheduler>([deepl_options] {
-                    return std::make_unique<companion::windows::DeeplWorkerProvider>(deepl_options);
+                app.translation=std::make_unique<TranslationScheduler>([deepl_options,live]() -> std::unique_ptr<TranslationProvider> {
+                    auto provider=std::make_unique<companion::windows::DeeplWorkerProvider>(deepl_options);
+                    if (live) return std::make_unique<LiveTranslationProvider>(std::move(provider));
+                    return provider;
                 },deepl_scheduler_options);
                 // Identity metadata only; no key ever crosses this line.
                 std::cout<<"translation_provider=deepl context="<<(deepl_context_on?"on":"off")
@@ -3089,7 +3165,7 @@ int main(int argc,char** argv) {
             std::cout << "source=saved_video timestamps=host_decoder_callback audio=off\n";
         }
 #endif
-        if(!app.demo && !app.replay_mode){const auto target=verify_target(pid,hwnd);runtime.result=RoInitialize(RO_INIT_MULTITHREADED);if(FAILED(runtime.result))throw std::runtime_error("WinRT initialization failed");app.source=std::make_unique<companion::windows::WindowCaptureSource>(reinterpret_cast<std::uintptr_t>(target),companion::windows::CaptureBounds{},pid);app.source->start();}
+        if(!app.demo && !app.replay_mode){const auto target=verify_target(pid,hwnd);runtime.result=RoInitialize(RO_INIT_MULTITHREADED);if(FAILED(runtime.result))throw std::runtime_error("WinRT initialization failed");app.source=std::make_unique<companion::windows::WindowCaptureSource>(reinterpret_cast<std::uintptr_t>(target),companion::windows::CaptureBounds{},pid);app.source->start();if(live){app.caption_target=target;app.caption=std::make_unique<CaptionOverlay>();}}
         WNDCLASSW wc{};wc.lpfnWndProc=procedure;wc.hInstance=GetModuleHandleW(nullptr);wc.lpszClassName=L"CompanionRegionsDebugM3";wc.hCursor=LoadCursorW(nullptr,MAKEINTRESOURCEW(32515));if(!RegisterClassW(&wc))throw std::runtime_error("Window class registration failed");
         if(!CreateWindowW(wc.lpszClassName,L"Oyun \u00c7eviri Yard\u0131mc\u0131s\u0131",WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,CW_USEDEFAULT,CW_USEDEFAULT,1080,850,nullptr,nullptr,wc.hInstance,&app))throw std::runtime_error("Window creation failed");
         ShowWindow(app.window,SW_SHOW);UpdateWindow(app.window);
@@ -3103,13 +3179,19 @@ int main(int argc,char** argv) {
         while ((status=GetMessageW(&msg,nullptr,0,0))>0) {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
+            if (start_region && !app.closing && app.displayed() && app.mode!=Mode::running &&
+                (!app.local_engine || app.local_readiness->load()==1)) {
+                app.config.regions={*start_region};
+                start_region.reset(); // Applied once; the user can reselect freely.
+                app.primary();
+            }
             if (!replay_check_region || app.closing) continue;
             if (app.fatal_error || app.replay_ended || app.local_readiness->load()==2) {
                 app.begin_close();
             } else if (!replay_check_started && app.displayed() &&
                 (!app.local_engine || app.local_readiness->load()==1)) {
                 app.config.regions={*replay_check_region};
-                app.toggle_automatic();
+                if (!app.translation_automatic) app.toggle_automatic();
                 app.primary();
                 replay_check_started=app.mode==Mode::running;
             }

@@ -19,6 +19,7 @@ add_library(companion_core
     src/core/region_pipeline.cpp
     src/core/ocr_scheduler.cpp
     src/core/translation_scheduler.cpp
+    src/core/live_text.cpp
     src/core/subtitle_preparation.cpp
     src/core/subtitle_presentation.cpp
     src/adapters/mock/mock_frame_source.cpp)
@@ -34,6 +35,10 @@ if(BUILD_TESTING)
     target_link_libraries(core_tests PRIVATE companion_core)
     companion_warnings(core_tests)
     add_test(NAME core_tests COMMAND core_tests)
+    add_executable(live_text_tests tests/live_text_tests.cpp)
+    target_link_libraries(live_text_tests PRIVATE companion_core)
+    companion_warnings(live_text_tests)
+    add_test(NAME live_text_tests COMMAND live_text_tests)
     add_test(NAME debug_cli_smoke COMMAND debug_cli)
     add_executable(region_pipeline_tests tests/region_pipeline_tests.cpp)
     target_link_libraries(region_pipeline_tests PRIVATE companion_core)
@@ -214,7 +219,10 @@ if(WIN32 AND COMPANION_BUILD_VIDEO_VALIDATION AND COMPANION_BUILD_WINDOWS_OCR)
                 add_test(NAME ocr_local_profile_tests COMMAND ${Python3_EXECUTABLE}
                     "${CMAKE_CURRENT_SOURCE_DIR}/tests/ocr_local_profile_tests.py")
                 set_tests_properties(ocr_local_profile_tests PROPERTIES TIMEOUT 30)
-                add_test(NAME start_live_ocr_tests COMMAND ${Python3_EXECUTABLE}
+                add_test(NAME ocr_fast_worker_tests COMMAND ${Python3_EXECUTABLE}
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/ocr_fast_worker_tests.py")
+        set_tests_properties(ocr_fast_worker_tests PROPERTIES TIMEOUT 30)
+        add_test(NAME start_live_ocr_tests COMMAND ${Python3_EXECUTABLE}
                     "${CMAKE_CURRENT_SOURCE_DIR}/tests/start_live_ocr_tests.py")
                 set_tests_properties(start_live_ocr_tests PROPERTIES TIMEOUT 180)
             endif()
@@ -282,7 +290,7 @@ if(WIN32 AND COMPANION_BUILD_WINDOWS_CAPTURE)
         target_compile_definitions(regions_debug PRIVATE COMPANION_REGIONS_REPLAY)
         set_target_properties(regions_debug PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
     endif()
-    target_link_libraries(regions_debug PRIVATE companion_windows user32 gdi32 shell32)
+    target_link_libraries(regions_debug PRIVATE companion_windows user32 gdi32 shell32 dwmapi)
     if(COMPANION_BUILD_WINDOWS_OCR)
         target_link_libraries(regions_debug PRIVATE companion_windows_ocr)
         target_compile_definitions(regions_debug PRIVATE COMPANION_REGIONS_OCR)
@@ -291,7 +299,7 @@ if(WIN32 AND COMPANION_BUILD_WINDOWS_CAPTURE)
         target_link_libraries(regions_debug PRIVATE companion_windows_translation)
         target_compile_definitions(regions_debug PRIVATE COMPANION_REGIONS_TRANSLATION)
     endif()
-    target_compile_definitions(regions_debug PRIVATE NOMINMAX)
+    target_compile_definitions(regions_debug PRIVATE NOMINMAX _WIN32_WINNT=0x0A00)
     companion_warnings(regions_debug)
     if(BUILD_TESTING)
         add_executable(windows_capture_tests tests/windows_capture_tests.cpp)
@@ -339,6 +347,8 @@ if(WIN32 AND COMPANION_BUILD_WINDOWS_CAPTURE)
         companion_regions_rejection(regions_debug_replay_check_requires_source "Replay check requires saved video and translation timing" --replay-check 1,2,3,4)
         companion_regions_rejection(regions_debug_replay_check_rejects_bounds "Replay check region falls outside the frame" --replay-check 1900,0,50,10)
         companion_regions_rejection(regions_debug_measure_requires_translation "Viewer timing requires both OCR and translation, or --self-test --run" --demo --measure-translation)
+        companion_regions_rejection(regions_debug_live_requires_engines "Live mode requires subtitle mode, local OCR and translation" --demo --live)
+        companion_regions_rejection(regions_debug_region_rejects_test "A start region requires an interactive source" --self-test --run --region 1,2,3,4)
         companion_regions_rejection(regions_debug_requires_mode "${regions_mode_error}")
         companion_regions_rejection(regions_debug_self_test_requires_run "${regions_mode_error}" --self-test)
         companion_regions_rejection(regions_debug_rejects_mixed_capture "${regions_mode_error}" --demo --pid 1)
