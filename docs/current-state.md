@@ -7,11 +7,13 @@ Updated: 2026-12-24. Turkish conversation; English engineering files. This miles
 Live mode works end to end on saved video and on a generated stand-in window. It has **not** been run on a real PS5/Chiaki session.
 
 ```powershell
-.\Baslat.cmd                                                   # Chiaki open with the game
+.\Baslat.cmd                                                   # Home screen (build/release/oyun_ceviri.exe)
 powershell -NoProfile -File tools/start-live-ocr.ps1 -Live -ReplayVideo <video> -ReplayStart 60
 ```
 
-Draw the subtitle area and start. `-Region x,y,w,h` (1920x1080 units) starts at once; the viewer log prints `region=` for reuse. Turkish appears in the viewer and in a click-through caption above the selected area while Chiaki or the viewer is in front.
+The home screen (`apps/companion_home`) offers the Chiaki game or a saved video (first 60 seconds), shows engine, DeepL quota and Chiaki status, and holds the settings: DeepL key, caption size, caption on/off and reuse of the last game area. It starts `regions_debug --live --home` as a child and reopens when that closes. Settings live in ignored `config/local/app.ini`; the viewer log is `logs/app-viewer.local.log`. `tools/app_setup.py` verifies a new key with DeepL before replacing the saved one. The home-to-viewer-to-home flow passed on the stand-in window with the compiler absent from PATH. Saving a key was tested only against fake replies; the video file dialog was not automated.
+
+From the command line, draw the subtitle area and start. `-Region x,y,w,h` (1920x1080 units) starts at once; the viewer log prints `region=` for reuse. Turkish appears in the viewer and in a click-through caption above the selected area while Chiaki or the viewer is in front.
 
 ## What Was Wrong
 
@@ -39,7 +41,7 @@ The older `tesseract` and `local` engines and the launcher defaults are unchange
 | GTA replay (1080p30), real DeepL, frame to Turkish control | p50 310 ms, p95 384 ms, 8 writes (previously p50 2,343 ms on a different 45 s run) |
 | RDR2 replay (4K source, software decoding) | p50 559 ms, p95 1,220 ms, 9 writes |
 | Stand-in window through real capture and DeepL | 863 ms first write, then 279 and 309 ms |
-| Full CTest | 112/112 Debug and Release |
+| Full CTest | 113/113 Debug and Release |
 
 Limits: references are assistant annotations; the 19 cases were seen during development. Timings are host frame to window control, not physical display. Caption placement, focus and clipping were checked in an isolated window, not visually over a captured game. Subtitle coverage was reviewed from screenshots, not counted. Small stylized world text remains unreliable.
 

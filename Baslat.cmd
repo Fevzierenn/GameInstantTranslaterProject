@@ -1,3 +1,7 @@
 @echo off
-powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0tools\start-live-ocr.ps1" -Live
-if errorlevel 1 pause
+if not exist "%~dp0build\release\oyun_ceviri.exe" (
+  echo Program derlenmemis: build\release\oyun_ceviri.exe bulunamadi.
+  pause
+  exit /b 1
+)
+start "" "%~dp0build\release\oyun_ceviri.exe"

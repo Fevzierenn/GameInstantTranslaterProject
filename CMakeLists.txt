@@ -219,7 +219,10 @@ if(WIN32 AND COMPANION_BUILD_VIDEO_VALIDATION AND COMPANION_BUILD_WINDOWS_OCR)
                 add_test(NAME ocr_local_profile_tests COMMAND ${Python3_EXECUTABLE}
                     "${CMAKE_CURRENT_SOURCE_DIR}/tests/ocr_local_profile_tests.py")
                 set_tests_properties(ocr_local_profile_tests PROPERTIES TIMEOUT 30)
-                add_test(NAME ocr_fast_worker_tests COMMAND ${Python3_EXECUTABLE}
+                add_test(NAME app_setup_tests COMMAND ${Python3_EXECUTABLE}
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/app_setup_tests.py")
+        set_tests_properties(app_setup_tests PROPERTIES TIMEOUT 30)
+        add_test(NAME ocr_fast_worker_tests COMMAND ${Python3_EXECUTABLE}
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/ocr_fast_worker_tests.py")
         set_tests_properties(ocr_fast_worker_tests PROPERTIES TIMEOUT 30)
         add_test(NAME start_live_ocr_tests COMMAND ${Python3_EXECUTABLE}
@@ -301,6 +304,17 @@ if(WIN32 AND COMPANION_BUILD_WINDOWS_CAPTURE)
     endif()
     target_compile_definitions(regions_debug PRIVATE NOMINMAX _WIN32_WINNT=0x0A00)
     companion_warnings(regions_debug)
+    add_executable(oyun_ceviri WIN32 apps/companion_home/main.cpp)
+    target_compile_features(oyun_ceviri PRIVATE cxx_std_20)
+    target_compile_definitions(oyun_ceviri PRIVATE UNICODE NOMINMAX _WIN32_WINNT=0x0A00)
+    target_compile_options(oyun_ceviri PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
+    target_link_libraries(oyun_ceviri PRIVATE user32 gdi32 comdlg32 dwmapi)
+    companion_warnings(oyun_ceviri)
+    if(MINGW)
+        # Started by double-click, where the compiler's DLLs are not on PATH.
+        target_link_options(oyun_ceviri PRIVATE -static)
+        target_link_options(regions_debug PRIVATE -static)
+    endif()
     if(BUILD_TESTING)
         add_executable(windows_capture_tests tests/windows_capture_tests.cpp)
         target_link_libraries(windows_capture_tests PRIVATE companion_windows)

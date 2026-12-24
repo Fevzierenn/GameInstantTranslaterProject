@@ -43,7 +43,7 @@ LRESULT CALLBACK action_procedure(HWND, UINT, WPARAM, LPARAM) noexcept;
 LRESULT CALLBACK text_procedure(HWND, UINT, WPARAM, LPARAM) noexcept;
 std::wstring control_text(HWND control);
 constexpr int primary_action_id = 1001, confirm_action_id = 1002, automatic_toggle_id = 1003;
-constexpr int smaller_text_id = 1004, larger_text_id = 1005;
+constexpr int smaller_text_id = 1004, larger_text_id = 1005, home_id = 1006;
 constexpr int min_text_points = 12, max_text_points = 32, text_point_step = 2;
 // Region 0 is the single-selection English review area.
 constexpr int source_text_id_base = 9001;
@@ -225,7 +225,8 @@ struct App {
     std::chrono::steady_clock::time_point live_submitted_at{};
     std::chrono::milliseconds subtitle_interval{250};
     HWND turkish_text=nullptr, confirm_action=nullptr, automatic_toggle=nullptr;
-    HWND smaller_text=nullptr, larger_text=nullptr;
+    HWND smaller_text=nullptr, larger_text=nullptr, home_action=nullptr;
+    bool from_home=false; // Started by the home screen, which reopens on close.
     HFONT ui_label=nullptr, ui_heading=nullptr, ui_title=nullptr;
     HBRUSH ui_edit_brush=nullptr;
     PaintBuffer paint_buffer;
@@ -832,6 +833,9 @@ struct App {
         if(fatal_error) return L"\u00c7eviri durduruldu";
         if(mode!=Mode::running) return L"\u00c7eviri: b\u00f6lge bekleniyor";
         const auto state=translation->region_state();
+        if (live_gate && translation_automatic && (state.phase==TranslationPhase::waiting ||
+            state.phase==TranslationPhase::cleared || state.status==TranslationStatus::expired ||
+            state.status==TranslationStatus::cancelled)) return L"Yeni altyaz\u0131 bekleniyor.";
         switch(state.phase) {
         case TranslationPhase::waiting: return L"\u00c7eviri: metin onay\u0131n\u0131z\u0131 bekliyor";
         case TranslationPhase::pending: return L"\u00c7eviri yap\u0131l\u0131yor; birka\u00e7 saniye s\u00fcrebilir";
@@ -1151,6 +1155,7 @@ struct App {
             position_control(window,source_text[i],single_selection?layout.english:legacy,
                 !single_selection || (mode==Mode::running && i==0 && !closing && !fatal_error));
         }
+        position_control(window,home_action,{client.right-154,18,client.right-24,54},true);
         position_control(window,turkish_text,layout.turkish,translated);
         position_control(window,smaller_text,layout.smaller_button,translated);
         position_control(window,larger_text,layout.larger_button,translated);
@@ -1275,7 +1280,8 @@ struct App {
         solid(dc,{0,71,client.right,72},ui_border);
         solid(dc,{24,20,28,52},ui_accent);
         draw_label(dc,{40,12,right-150,60},L"Oyun \u00c7eviri Yard\u0131mc\u0131s\u0131",ui_title,ui_text);
-        draw_label(dc,{right-144,20,right,52},replay_mode ? L"Kay\u0131tl\u0131 video" : demo ? L"Demo" :
+        const LONG source_right=home_action ? right-146 : right;
+        draw_label(dc,{source_right-144,20,source_right,52},replay_mode ? L"Kay\u0131tl\u0131 video" : demo ? L"Demo" :
             translation_simulated ? L"Chiaki \u00b7 Sim\u00fclasyon" : L"Chiaki \u00b7 Canl\u0131",
             ui_label,ui_accent,DT_RIGHT);
         draw_label(dc,{24,79,layout.automatic.left-12,105},L"Oyun \u00f6nizlemesi",ui_heading,ui_text);
@@ -1312,7 +1318,7 @@ struct App {
             prominent ? (pressed ? RGB(90,203,160) : ui_accent) :
             pressed ? RGB(53,70,93) : RGB(38,50,69);
         const auto id=item.CtlID;
-        solid(item.hDC,item.rcItem,id==confirm_action_id || id==smaller_text_id || id==larger_text_id ? ui_surface : ui_background);
+        solid(item.hDC,item.rcItem,id==home_id || id==confirm_action_id || id==smaller_text_id || id==larger_text_id ? ui_surface : ui_background);
         rounded(item.hDC,item.rcItem,background,
             !disabled && (prominent || active_toggle || (item.itemState&ODS_FOCUS)) ? ui_accent : ui_border,9);
         const auto label=control_text(item.hwndItem);
@@ -1400,7 +1406,7 @@ LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM w, LPARAM l) noexce
                 for(std::size_t i=0;i<app->source_text.size();++i) {
                     // ES_WANTRETURN keeps the review editor multiline-capable when
                     // a wired translation scheduler makes it editable.
-                    app->source_text[i]=CreateWindowExW(0,L"EDIT",L"",WS_CHILD|WS_VISIBLE|WS_TABSTOP|WS_VSCROLL|
+                    app->source_text[i]=CreateWindowExW(0,L"EDIT",L"",WS_CHILD|WS_VISIBLE|WS_TABSTOP|(app->from_home?0:WS_VSCROLL)|
                         ES_MULTILINE|ES_READONLY|ES_AUTOVSCROLL|ES_WANTRETURN,0,0,1,1,window,
                         reinterpret_cast<HMENU>(static_cast<INT_PTR>(source_text_id_base+static_cast<int>(i))),
                         GetModuleHandleW(nullptr),nullptr);
@@ -1414,7 +1420,7 @@ LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM w, LPARAM l) noexce
                 // Translation chrome always exists so late-created schedulers in
                 // the generated fixtures find real controls; visibility follows
                 // the wired scheduler in sync_action/layout_text.
-                app->turkish_text=CreateWindowExW(0,L"EDIT",L"",WS_CHILD|WS_TABSTOP|WS_VSCROLL|
+                app->turkish_text=CreateWindowExW(0,L"EDIT",L"",WS_CHILD|WS_TABSTOP|(app->from_home?0:WS_VSCROLL)|
                     ES_MULTILINE|ES_READONLY|ES_AUTOVSCROLL,0,0,1,1,window,nullptr,GetModuleHandleW(nullptr),nullptr);
                 if(!app->turkish_text) return -1;
                 SendMessageW(app->turkish_text,EM_SETLIMITTEXT,128*1024,0);
@@ -1435,6 +1441,8 @@ LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM w, LPARAM l) noexce
                 app->larger_text=CreateWindowW(L"BUTTON",L"Yaz\u0131 +",WS_CHILD|WS_TABSTOP|BS_OWNERDRAW,
                     0,0,1,1,window,reinterpret_cast<HMENU>(static_cast<INT_PTR>(larger_text_id)),GetModuleHandleW(nullptr),nullptr);
                 if (!app->smaller_text || !app->larger_text) return -1;
+                if (app->from_home) app->home_action=CreateWindowW(L"BUTTON",L"\u2039  Ana ekran",WS_CHILD|WS_TABSTOP|BS_OWNERDRAW,
+                    0,0,1,1,window,reinterpret_cast<HMENU>(static_cast<INT_PTR>(home_id)),GetModuleHandleW(nullptr),nullptr);
                 app->layout_text();
                 if(!SetTimer(window,2,30,nullptr)) return -1;
                 app->sync_action();
@@ -1458,6 +1466,7 @@ LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM w, LPARAM l) noexce
                 return TRUE; // WM_PAINT renders the background with the frame.
             case WM_COMMAND:
                 if (LOWORD(w)==primary_action_id && HIWORD(w)==BN_CLICKED && reinterpret_cast<HWND>(l)==app->primary_action) app->primary();
+                else if (LOWORD(w)==home_id && HIWORD(w)==BN_CLICKED) app->begin_close();
                 else if (app->translation && LOWORD(w)==confirm_action_id && HIWORD(w)==BN_CLICKED &&
                     reinterpret_cast<HWND>(l)==app->confirm_action) {
                     app->confirm_translation();
@@ -2860,7 +2869,8 @@ int main(int argc,char** argv) {
         std::optional<NormalizedRegion> replay_check_region,start_region;
         std::string deepl_fingerprint;
         bool deepl_simulated=false,deepl_context_on=true,deepl_context_selected=false;
-        bool measure_translation=false,live=false;
+        bool measure_translation=false,live=false,from_home=false;
+        int caption_percent=100;
         bool demo=false,self=false,engine_test=false,run=false,subtitle_mode=false,subtitle_prepare=false;DWORD pid=0;std::uintptr_t hwnd=0;
         auto preparation_profile=OcrPreparationProfile::baseline;
         for(int i=1;i<argc;++i) {
@@ -2883,6 +2893,7 @@ int main(int argc,char** argv) {
                     "Display-only: --deepl-context <on|off> (launch-bound; the worker fingerprint binds one mode per launch).\n"
                     "Start immediately in a known area: --region <x,y,width,height> (as if the source were 1920x1080).\n"
                     "Live: --live (requires --ocr-subtitle-mode, local OCR and translation; automatic Turkish caption over the game).\n"
+                    "Live caption size: --caption <0|50..200> percent; 0 hides it. --home adds a return button.\n"
                     "Optional --measure-translation emits text-free viewer stage timings on orderly close.\n"
                     "Requires an OCR-enabled build and an explicitly verified engine/model. No engine discovery.\n"
                     "Draw one region directly, then start; R/C: reselect; S: scene boundary; Esc: close. No saved images/settings.\n";
@@ -2930,6 +2941,14 @@ int main(int argc,char** argv) {
             else if(f=="--run"&&!run) run=true;
             else if(f=="--measure-translation"&&!measure_translation) measure_translation=true;
             else if(f=="--live"&&!live) live=true;
+            else if(f=="--home"&&!from_home) from_home=true;
+            else if(f=="--caption") {
+                if(++i>=argc) throw std::invalid_argument("Missing caption size");
+                const std::string_view value=argv[i];
+                const auto p=std::from_chars(value.data(),value.data()+value.size(),caption_percent);
+                if(p.ec!=std::errc{} || p.ptr!=value.data()+value.size() || caption_percent<0 || caption_percent>200 ||
+                    (caption_percent && caption_percent<50)) throw std::invalid_argument("Invalid caption size");
+            }
             else if(f=="--ocr-subtitle-prepare"&&!subtitle_prepare) {
 #ifndef COMPANION_REGIONS_OCR
                 throw std::invalid_argument("OCR is disabled in this build");
@@ -3082,7 +3101,9 @@ int main(int argc,char** argv) {
             throw std::invalid_argument("A start region requires an interactive source");
         if (live && (!subtitle_mode || !local_requested || (!deepl_requested && !deepl_simulated)))
             throw std::invalid_argument("Live mode requires subtitle mode, local OCR and translation");
-        Runtime runtime;App app;app.single_selection=!(self||engine_test); if(app.single_selection) { app.mode=Mode::regions; app.config.content={0,0,1,1}; } app.demo=demo||self||engine_test; app.subtitle_mode=subtitle_mode; app.preparation_profile=preparation_profile;
+        // Sharp text on scaled displays without changing the fixed layout units.
+        if (!self && !engine_test) SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_UNAWARE_GDISCALED);
+        Runtime runtime;App app;app.from_home=from_home;app.single_selection=!(self||engine_test); if(app.single_selection) { app.mode=Mode::regions; app.config.content={0,0,1,1}; } app.demo=demo||self||engine_test; app.subtitle_mode=subtitle_mode; app.preparation_profile=preparation_profile;
         if (measure_translation && !self) app.viewer_timing=std::make_unique<ViewerTiming>(app.translation_now());
 #ifdef COMPANION_REGIONS_OCR
         if(!ocr_executable.empty() || local_requested) {
@@ -3165,7 +3186,7 @@ int main(int argc,char** argv) {
             std::cout << "source=saved_video timestamps=host_decoder_callback audio=off\n";
         }
 #endif
-        if(!app.demo && !app.replay_mode){const auto target=verify_target(pid,hwnd);runtime.result=RoInitialize(RO_INIT_MULTITHREADED);if(FAILED(runtime.result))throw std::runtime_error("WinRT initialization failed");app.source=std::make_unique<companion::windows::WindowCaptureSource>(reinterpret_cast<std::uintptr_t>(target),companion::windows::CaptureBounds{},pid);app.source->start();if(live){app.caption_target=target;app.caption=std::make_unique<CaptionOverlay>();}}
+        if(!app.demo && !app.replay_mode){const auto target=verify_target(pid,hwnd);runtime.result=RoInitialize(RO_INIT_MULTITHREADED);if(FAILED(runtime.result))throw std::runtime_error("WinRT initialization failed");app.source=std::make_unique<companion::windows::WindowCaptureSource>(reinterpret_cast<std::uintptr_t>(target),companion::windows::CaptureBounds{},pid);app.source->start();if(live && caption_percent){app.caption_target=target;app.caption=std::make_unique<CaptionOverlay>(caption_percent);}}
         WNDCLASSW wc{};wc.lpfnWndProc=procedure;wc.hInstance=GetModuleHandleW(nullptr);wc.lpszClassName=L"CompanionRegionsDebugM3";wc.hCursor=LoadCursorW(nullptr,MAKEINTRESOURCEW(32515));if(!RegisterClassW(&wc))throw std::runtime_error("Window class registration failed");
         if(!CreateWindowW(wc.lpszClassName,L"Oyun \u00c7eviri Yard\u0131mc\u0131s\u0131",WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,CW_USEDEFAULT,CW_USEDEFAULT,1080,850,nullptr,nullptr,wc.hInstance,&app))throw std::runtime_error("Window creation failed");
         ShowWindow(app.window,SW_SHOW);UpdateWindow(app.window);

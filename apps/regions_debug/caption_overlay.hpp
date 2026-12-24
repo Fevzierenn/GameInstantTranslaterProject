@@ -8,7 +8,7 @@
 // top-level window, so window capture never sees it. UI thread only.
 class CaptionOverlay {
 public:
-    CaptionOverlay() = default;
+    explicit CaptionOverlay(int percent = 100) : percent_(percent) {}
     ~CaptionOverlay() { if (window_) DestroyWindow(window_); if (font_) DeleteObject(font_); }
     CaptionOverlay(const CaptionOverlay&) = delete;
     CaptionOverlay& operator=(const CaptionOverlay&) = delete;
@@ -28,7 +28,7 @@ public:
         const LONG width = bounds.right - bounds.left, height = bounds.bottom - bounds.top;
         const RECT region{bounds.left + static_cast<LONG>(x * width), bounds.top + static_cast<LONG>(y * height),
             bounds.left + static_cast<LONG>((x + w) * width), bounds.top + static_cast<LONG>((y + h) * height)};
-        const int font_height = std::clamp(static_cast<int>(height / 26), 18, 64);
+        const int font_height = std::clamp(static_cast<int>(height / 26), 18, 64) * percent_ / 100;
         if (font_height != font_height_) {
             if (font_) DeleteObject(font_);
             font_ = CreateFontW(-font_height, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
@@ -104,7 +104,7 @@ private:
     }
     HWND window_ = nullptr;
     HFONT font_ = nullptr;
-    int font_height_ = 0;
+    int percent_, font_height_ = 0;
     bool visible_ = false;
     std::wstring text_;
     RECT placed_{};
