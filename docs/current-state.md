@@ -1,10 +1,10 @@
 # Session Handoff
 
-Updated: 2026-12-24. Turkish conversation; English engineering files. This milestone was implemented by Claude Opus 5.6 at the user's direct request; the user handed over technical control of the project. Commits carry no co-author line.
+Updated: 2026-12-26. Turkish conversation; English engineering files. This milestone was implemented by Claude Opus 5.6 at the user's direct request; the user handed over technical control of the project. Commits carry no co-author line.
 
 ## Current State
 
-Live mode works end to end. On 2026-12-24 the user ran it on a real PS5/Chiaki session (about 7 minutes, 74 stable text events, no error in the log) and reported it as sufficient. No accuracy or delay was measured there. Everything under Games, Lines and Installer was added afterwards and checked only on saved video and a generated stand-in window.
+Live mode works end to end. On 2026-12-24 the user ran it on a real PS5/Chiaki session (about 7 minutes, 74 stable text events, no error in the log) and reported it as sufficient. No accuracy or delay was measured there. On 2026-12-26 the user again reported having tried it on the PS5, without details; the line history and viewer log on this PC hold only a saved-video run. Everything under Games, Lines and Installer was added after the 2026-12-24 session, and its recorded checks used only saved video and a generated stand-in window.
 
 ```powershell
 .\starter.cmd                                                  # Home screen (build/release/oyun_ceviri.exe)

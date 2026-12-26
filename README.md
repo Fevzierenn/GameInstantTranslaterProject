@@ -28,7 +28,7 @@ In a 1080p gameplay video test, translations appeared about 0.3 seconds after th
 
 ## Status
 
-Used in a real PS5 session through chiaki-ng, where the owner found it good enough to play with. That session was short and was not measured; the features added since then were tested with saved videos and a simulated game window. Small or heavily stylized text can be misread.
+Tried by the owner on a real PS5 through chiaki-ng and found good enough to play with. Accuracy and delay have not been measured on a PS5; the timings above come from saved videos. Small or heavily stylized text can be misread.
 
 ## Requirements
 
@@ -56,7 +56,7 @@ ctest --preset release
 ## Usage
 
 1. Open chiaki-ng and connect to your PS5.
-2. Run `starter.cmd`.
+2. Run `starter.cmd`. If you used the installer, open **Game Translation Companion** from the Start menu instead (**Oyun Çeviri Yardımcısı** if you installed in Turkish).
 3. On first use, paste your DeepL key into **DeepL key** and click **Save**.
 4. Choose your game or add it, and optionally list names under **Names**.
 5. Click **Translate game** and draw a box around the subtitle area.
@@ -74,6 +74,7 @@ Recognized text is sent to DeepL for translation. Line history and remembered tr
 | `apps/` | Home screen, live viewer and diagnostic tools |
 | `src/`, `include/` | C++ core and Windows adapters |
 | `tools/` | OCR and translation workers, setup scripts |
+| `packaging/` | Windows installer |
 | `tests/` | Automated tests |
 | `docs/` | Design decisions and test results |
 
